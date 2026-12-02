@@ -74,3 +74,18 @@ set_source_files_properties(src/assets.c PROPERTIES OBJECT_DEPENDS "${VX_FONT_FI
 
 # Debug and RelWithDebInfo keep a console for logs; Release is a pure GUI app.
 target_link_options(vertexa PRIVATE $<IF:$<CONFIG:Release>,-mwindows,-mconsole> -static)   # no MinGW DLLs next to the exe
+
+# Deterministic tests of native pen routing; no window, GPU or tablet is required.
+option(VX_INPUT_TESTS "Build the native pen input regression test" OFF)
+if(VX_INPUT_TESTS)
+    enable_testing()
+    add_executable(pen_input_test tests/pen_input.c src/brush/brush.c src/doc/doc.c)
+    target_include_directories(pen_input_test PRIVATE src third_party)
+    target_compile_definitions(pen_input_test PRIVATE _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
+    # The harness includes production translation units to reach their private input handlers.
+    # Drop unrelated rendering/UI functions, which are deliberately not linked into this test.
+    target_compile_options(pen_input_test PRIVATE -O2 -flto -fwhole-program)
+    target_link_options(pen_input_test PRIVATE -flto -static)
+    target_link_libraries(pen_input_test PRIVATE user32 shell32 dwmapi ole32 comdlg32 advapi32 m)
+    add_test(NAME pen_input COMMAND pen_input_test)
+endif()
