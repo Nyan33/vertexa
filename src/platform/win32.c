@@ -11,7 +11,9 @@ static struct {
     WNDPROC orig;
     float scale;
     Rect bar, holes[96]; int nholes;
-    PenSample q[4096]; int qn;
+    PenHandler handler;
+    UINT32 pen_id;               // only the contact claimed by the stage
+    bool suppress_pen_mouse;
     bool pen_range, pen_eraser, pen_contact;
 } W;
 
@@ -23,12 +25,7 @@ void plat_set_caption(Rect bar, const Rect *holes, int n) {
     memcpy(W.holes, holes, sizeof(Rect) * W.nholes);
 }
 
-int plat_pen_take(PenSample *out, int cap) {
-    int n = MIN(cap, W.qn);
-    memcpy(out, W.q, sizeof(PenSample) * n);
-    W.qn = 0;
-    return n;
-}
+void plat_pen_handler(PenHandler handler) { W.handler = handler; }
 bool plat_pen_in_range(void) { return W.pen_range; }
 bool plat_pen_contact(void) { return W.pen_contact; }
 bool plat_pen_eraser(void) { return W.pen_eraser; }
@@ -78,12 +75,30 @@ static bool fit_map(const PenFit *f, double h, double *out) {
     return true;
 }
 
-static void push_pen(UINT32 id) {
+static void end_pen(PenPhase phase) {
+    if (!W.pen_id) return;
+    W.pen_id = 0;               // clear before calling out (dialogs can reenter the window procedure)
+    W.pen_contact = false;
+    W.handler(phase, NULL);
+}
+
+static void push_pen(UINT32 id, UINT message) {
     UINT32 count = 0;
-    if (!GetPointerPenInfoHistory(id, &count, NULL) || !count) return;
     POINTER_PEN_INFO hist[64];
-    count = MIN(count, 64);
-    if (!GetPointerPenInfoHistory(id, &count, hist)) return;
+    if (message != WM_POINTERDOWN) GetPointerPenInfoHistory(id, &count, NULL);
+    count = MIN(count, COUNT(hist));
+    if (!count || !GetPointerPenInfoHistory(id, &count, hist)) {
+        // Hit-test the current DOWN, not any older hover history. Also support drivers without history.
+        if (!GetPointerPenInfo(id, &hist[0])) {
+            if (id == W.pen_id) end_pen(PEN_CANCEL);
+            return;
+        }
+        count = 1;
+    }
+    if (hist[0].pointerInfo.pointerFlags & POINTER_FLAG_CANCELED) {
+        if (id == W.pen_id) end_pen(PEN_CANCEL);
+        return;
+    }
     if (hist[0].pointerInfo.sourceDevice != PF.device) { PF.device = hist[0].pointerInfo.sourceDevice; memset(PF.ax, 0, sizeof(PF.ax)); }
     POINT cur = {0, 0};
     if (PENLOG) GetCursorPos(&cur);
@@ -126,8 +141,16 @@ static void push_pen(UINT32 id) {
             .eraser = (p->penFlags & (PEN_FLAG_ERASER | PEN_FLAG_INVERTED)) != 0,
         };
         if (!contact) continue;
-        if (PENLOG && i == 0) plat_pen_log("  queued %.1f %.1f (logical)", s.x, s.y);
-        if (W.qn < COUNT(W.q)) W.q[W.qn++] = s;
+        if (message == WM_POINTERDOWN && i == (int)count - 1 && !W.pen_id && W.handler &&
+            !(hist[0].penFlags & PEN_FLAG_BARREL) && W.handler(PEN_DOWN, &s)) {
+            W.pen_id = id;
+            W.suppress_pen_mouse = true;
+            if (PENLOG) plat_pen_log("  native DOWN claimed id=%u at %.1f %.1f", id, s.x, s.y);
+        } else if (id == W.pen_id) W.handler(PEN_MOVE, &s);
+    }
+    if (message == WM_POINTERUP && id == W.pen_id) {
+        if (PENLOG) plat_pen_log("  native UP id=%u", id);
+        end_pen(PEN_UP);
     }
 }
 
@@ -175,14 +198,35 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_POINTERUP: {
         UINT32 id = GET_POINTERID_WPARAM(wp);
         POINTER_INPUT_TYPE type;
-        if (GetPointerType(id, &type) && type == PT_PEN) {
+        bool owned = id == W.pen_id;
+        if (owned || (GetPointerType(id, &type) && type == PT_PEN)) {
+            if (W.pen_id && !owned) break;
+            if (m == WM_POINTERDOWN && !W.pen_id) W.suppress_pen_mouse = false;
             W.pen_range = m != WM_POINTERUP || IS_POINTER_INRANGE_WPARAM(wp);
-            push_pen(id);
+            push_pen(id, m);
             if (m == WM_POINTERUP) W.pen_contact = false;
+            // DOWN implicitly captures this pointer to this HWND until UP. Consuming the claimed
+            // sequence prevents DefWindowProc from promoting it to delayed mouse clicks.
+            if (owned || id == W.pen_id) return 0;
         }
         break;
     }
-    case WM_POINTERLEAVE: W.pen_range = false; W.pen_contact = false; break;
+    case WM_POINTERCAPTURECHANGED:
+        if (GET_POINTERID_WPARAM(wp) == W.pen_id) end_pen(PEN_CANCEL);
+        break;
+    case WM_POINTERLEAVE:
+        if (GET_POINTERID_WPARAM(wp) == W.pen_id && !IS_POINTER_INRANGE_WPARAM(wp)) end_pen(PEN_CANCEL);
+        if (!W.pen_id) { W.pen_range = false; W.pen_contact = false; }
+        break;
+    case WM_KILLFOCUS: end_pen(PEN_CANCEL); W.pen_range = false; break;
+    case WM_ACTIVATEAPP:
+        if (!wp) { end_pen(PEN_CANCEL); W.pen_range = false; }
+        break;
+    case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
+        // Some drivers still send promoted primary clicks. Suppress them only after a claimed DOWN,
+        // including a late UP after cancellation. A real mouse (or touch) never matches this mask.
+        if (W.suppress_pen_mouse && ((ULONG_PTR)GetMessageExtraInfo() & 0xffffff80u) == 0xff515700u) return 0;
+        break;
     default: break;
     }
     return CallWindowProcW(W.orig, h, m, wp, lp);

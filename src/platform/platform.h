@@ -7,7 +7,11 @@ typedef struct { float x, y, pressure, tilt; bool eraser; } PenSample;   // x, y
 
 void plat_init(float dpi_scale, bool maximize);
 void plat_set_scale(float dpi_scale);
-int plat_pen_take(PenSample *out, int cap);  // samples received since the last call
+typedef enum { PEN_DOWN, PEN_MOVE, PEN_UP, PEN_CANCEL } PenPhase;
+// Called on the window thread. Returning true on DOWN claims only this contact; unclaimed input
+// keeps Windows' normal mouse promotion for controls and other tools. UP/CANCEL have no sample.
+typedef bool (*PenHandler)(PenPhase phase, const PenSample *sample);
+void plat_pen_handler(PenHandler handler);
 bool plat_pen_in_range(void);                // pen hovering or touching
 bool plat_pen_contact(void);                 // pen touching the tablet
 bool plat_pen_eraser(void);

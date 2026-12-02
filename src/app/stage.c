@@ -29,18 +29,21 @@ static struct {
     bool panning; V2 pan_m; float pan_ox, pan_oy;
     bool space;
     bool cam_view;            // look through the camera: the stage shows exactly what exports
-    PenSample pen[4096]; int npen;
-    PenSample *contact;   // the pen's samples since it touched down, before the stroke began (stb_ds)
+    bool pen_drawing;
+    Rect pen_holes[96]; int npen_holes;   // stage controls from the last rendered layout
 } S;
 
 static struct { int mode; V2 m0, c0; float cam0[4]; } CAM;   // dragging the camera frame
 enum { CAM_NONE, CAM_MOVE, CAM_ZOOM, CAM_TURN };
+
+static bool pen_input(PenPhase phase, const PenSample *sample);
 
 static int wanted_samples(void) {
     if (app.gpu_low || !sg_query_pixelformat(SG_PIXELFORMAT_RGBA8).msaa) return 1;
     return CLAMP(app.msaa, 1, 8);
 }
 void stage_init(void) {
+    plat_pen_handler(pen_input);
     S.samples = wanted_samples();
     S.pipes = gfx_make_pipes(S.samples, SG_PIXELFORMAT_RGBA8, SG_PIXELFORMAT_DEPTH_STENCIL);
     S.res = 1;
@@ -170,21 +173,10 @@ static BrushOpts opts_for(char tool) {
 }
 
 static void feed_samples(void) {
-    if (!S.drawing) return;
-    if (plat_pen_logging()) {
-        V2 lm = st_local(ui.in.mouse);
-        plat_pen_log("stage frame: mouse %.1f %.1f -> drawing %.1f %.1f; %d pen samples%s; stage %.0f %.0f %.0f %.0f zoom %.3f offset %.1f %.1f",
-                     ui.in.mouse.x, ui.in.mouse.y, lm.x, lm.y, S.npen, S.npen ? "" : (plat_pen_in_range() ? " (pen in range)" : " (mouse)"),
-                     S.r.x, S.r.y, S.r.w, S.r.h, S.z, S.ox, S.oy);
-        for (int i = 0; i < S.npen; i++) {
-            V2 lp = st_local(v2(S.pen[i].x, S.pen[i].y));
-            plat_pen_log("  pen %.1f %.1f -> drawing %.1f %.1f, pressure %.2f", S.pen[i].x, S.pen[i].y, lp.x, lp.y, S.pen[i].pressure);
-        }
-    }
-    if (S.npen) {
-        for (int i = 0; i < S.npen; i++) { V2 p = st_local(v2(S.pen[i].x, S.pen[i].y)); bb_add(&S.b, p.x, p.y, S.pen[i].pressure, S.pen[i].tilt); }
-    } else if (!plat_pen_in_range()) {
-        for (int i = 0; i < ui.nmsamples; i++) { V2 p = st_local(ui.msamples[i]); bb_add(&S.b, p.x, p.y, 1, 0); }
+    if (!S.drawing || S.pen_drawing) return;
+    for (int i = 0; i < ui.nmsamples; i++) {
+        V2 p = st_local(ui.msamples[i]);
+        bb_add(&S.b, p.x, p.y, 1, 0);
     }
 }
 
@@ -199,6 +191,43 @@ static void finish_stroke(void) {
     if (S.draw_tool == 'B' && app.brush_mode == 2) arrins(dr->items, 0, st);
     else arrput(dr->items, st);
     doc_touch(app.doc);
+}
+
+// Native pen input uses the same builder, coordinate transform and commit path as mouse drawing.
+// Decide ownership at DOWN, using its position, never the delayed emulated mouse position.
+bool stage_pen_active(void) { return S.pen_drawing; }
+
+static bool pen_input(PenPhase phase, const PenSample *sample) {
+    if (phase == PEN_DOWN) {
+        V2 p = v2(sample->x, sample->y);
+        if (!app.doc || app.home || app_modal() || ui.popup || ui.active || S.drawing || S.panning ||
+            ui.in.down[MB_LEFT] || ui.in.down[MB_MIDDLE] ||
+            (ui.in.key_down[SAPP_KEYCODE_SPACE] && !ui.focus) ||
+            !app_tool_paints(app.tool) || !rect_has(S.r, p) || st_cannot_edit()) return false;
+        for (int i = 0; i < S.npen_holes; i++) if (rect_has(S.pen_holes[i], p)) return false;
+        if (app.playing) app_play(false);
+        S.draw_tool = (app.tool == 'B' && sample->eraser && !app.pen_eraser_tool) ? 'E' : app.tool;
+        bb_begin(&S.b, opts_for(S.draw_tool));
+        S.drawing = S.pen_drawing = true;
+        ui.active = ui_id("stage");
+        ui.focus = 0;
+    }
+    if (!S.pen_drawing) return false;
+    if (phase == PEN_UP || phase == PEN_CANCEL) {
+        // Keep the ink already received on capture/focus loss, and finish exactly once.
+        finish_stroke();
+        S.pen_drawing = false;
+        if (ui.active == ui_id("stage")) ui.active = 0;
+    } else {
+        V2 p = st_local(v2(sample->x, sample->y));
+        bb_add(&S.b, p.x, p.y, sample->pressure, sample->tilt);
+        if (plat_pen_logging()) plat_pen_log("  stage native %s %.1f %.1f -> drawing %.1f %.1f pressure %.2f",
+                                            phase == PEN_DOWN ? "DOWN" : "MOVE", sample->x, sample->y, p.x, p.y, sample->pressure);
+        ui.in.mouse = v2(sample->x, sample->y);
+        ui.in.mouse_inside = rect_has(S.r, ui.in.mouse);
+        S.force++;             // updates can have the same point count after smoothing
+    }
+    return true;
 }
 
 // self-tests: a brush stroke through drawing-space points with a pen pressure each, as if drawn
@@ -364,6 +393,7 @@ static void breadcrumbs(Rect r) {
         bool last = i == d->nedit - 1;
         float w = font_width(F_UI_MED, name) + 16;
         Rect c = {x, y, w, 24};
+        if (S.npen_holes < COUNT(S.pen_holes)) S.pen_holes[S.npen_holes++] = c;
         UiResp re = ui_interact(ui_idi("crumb", i), c);
         dl_rrect(ui.dl, c, 6, last ? C_S3 : re.hover ? C_S2 : col_alpha(C_S1, 0.9f));
         font_draw_in(ui.dl, F_UI_MED, c, ALIGN_CENTER, name, last ? C_TX : re.hover ? C_TX : C_TX2);
@@ -380,25 +410,19 @@ void stage_ui(Rect r) {
     S.px = ui.scale * S.res;
     ensure_targets((int)roundf(r.w * S.px), (int)roundf(r.h * S.px));   // before anything references the texture
     if (resized && S.fitted) stage_fit();
-    S.npen = plat_pen_take(S.pen, COUNT(S.pen));
-    // Windows sends the pen's click a while after the tip touches down (it waits to tell a tap from a
-    // drag), so the stroke would begin late and lose its start: what the pen drew since it touched is
-    // kept until the stroke begins, then the stroke starts from there
-    if (!S.drawing) {
-        if (S.npen && arrlen(S.contact) + S.npen <= COUNT(S.pen)) memcpy(arraddnptr(S.contact, S.npen), S.pen, sizeof(PenSample) * S.npen);
-        else if (!S.npen && !plat_pen_contact()) arrsetlen(S.contact, 0);
-    }
-
     // view pill first, so it wins over the stage
     char zs[16]; snprintf(zs, sizeof(zs), "%d%%", (int)roundf(S.z * 100));
     float zw = font_width(F_MONO_MED, zs) + 34, rw = font_width(F_MONO_MED, "0\xC2\xB0") + 16;
     Rect pill = {r.x + r.w - 14 - zw - rw - 4, r.y + r.h - 14 - 26, zw + rw + 4, 26};
     Rect zr = {pill.x + 2, pill.y + 2, zw, 22}, rr = {zr.x + zw, pill.y + 2, rw, 22};
+    S.npen_holes = 0;
+    S.pen_holes[S.npen_holes++] = pill;
     UiResp zre = ui_interact(ui_id("zoom-pill"), zr);
     if (zre.clicked) stage_fit();
     bool has_cam = doc_camera_layer(app.doc) && !app.doc->nedit;
     if (!has_cam) S.cam_view = false;
     Rect cb = {pill.x - 34, pill.y, 28, 26};
+    if (has_cam) S.pen_holes[S.npen_holes++] = cb;
     UiResp cre = has_cam ? ui_interact(ui_id("cam-view"), cb) : (UiResp){0};
     if (cre.clicked) S.cam_view = !S.cam_view;
 
@@ -422,22 +446,16 @@ void stage_ui(Rect r) {
     else if (!pan_mode && !S.panning) {
         switch (t) {
         case 'B': case 'Y': case 'E':
-            if (re.pressed) {
+            if (re.pressed && !S.drawing) {
                 const char *why = st_cannot_edit();
                 if (why) app_toast("%s", why);
                 else {
                     if (app.playing) app_play(false);
-                    char eff = (t == 'B' && plat_pen_eraser() && !app.pen_eraser_tool) ? 'E' : t;   // the pen's eraser end erases
-                    S.draw_tool = eff;
-                    bb_begin(&S.b, opts_for(eff));
+                    S.draw_tool = t;
+                    bb_begin(&S.b, opts_for(t));
                     S.drawing = true;
-                    if (arrlen(S.contact)) {   // from where the pen touched down
-                        S.npen = (int)arrlen(S.contact);
-                        memcpy(S.pen, S.contact, sizeof(PenSample) * S.npen);
-                        arrsetlen(S.contact, 0);
-                    }
                     V2 p = st_local(ui.in.mouse);
-                    if (!S.npen) bb_add(&S.b, p.x, p.y, plat_pen_in_range() ? 0.2f : 1, 0);
+                    bb_add(&S.b, p.x, p.y, 1, 0);
                 }
             }
             break;
@@ -459,7 +477,7 @@ void stage_ui(Rect r) {
         if (!ui.in.down[MB_LEFT] && !ui.in.down[MB_MIDDLE]) S.panning = false;
     }
     feed_samples();
-    if (S.drawing && !ui.in.down[MB_LEFT]) finish_stroke();
+    if (S.drawing && !S.pen_drawing && !ui.in.down[MB_LEFT]) finish_stroke();
 
     // stage image and overlays
     if (S.tgt.v_tex.id) dl_image(ui.dl, r, S.tgt.v_tex.id, 0xffffffff, 0, 0, 1, 1);
