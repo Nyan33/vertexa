@@ -5,8 +5,8 @@
 #include <windows.h>
 
 #define VXA_MAGIC 0x32415856u   // "VXA2"
-#define VXA_VERSION 6u   // 6: image strokes; 5: eases on keys, the background colour   // 2: camera keys, audio layers and the embedded sounds; 3: export settings;
-                         // 4: bitmaps, item blend modes, see-through layers, Animate's blend mode order
+#define VXA_VERSION 7u   // 7: scene rig; 6: image strokes; 5: key easing and paper colour.
+#define VXA_WITHOUT_RIG 6u
 
 typedef struct { u8 *p; size_t n; } Buf;
 static void put(Buf *b, const void *src, size_t n) { memcpy(arraddnptr(b->p, n), src, n); }
@@ -35,9 +35,25 @@ static void put_timeline(Buf *b, const Timeline *t) {
     }
 }
 
+static void put_rig(Buf *b, const Doc *d) {
+    put32(b, (u32)arrlen(d->bones));
+    for (int i = 0; i < arrlen(d->bones); i++) {
+        const RigBone *bone = &d->bones[i];
+        putstr(b, bone->name, 48); put32(b, (u32)bone->parent);
+        putf(b, bone->origin.x); putf(b, bone->origin.y); putf(b, bone->angle); putf(b, bone->length);
+        put32(b, (u32)arrlen(bone->keys));
+        for (int k = 0; k < arrlen(bone->keys); k++) {
+            const RigKey *key = &bone->keys[k];
+            put32(b, (u32)key->frame);
+            putf(b, key->angle); putf(b, key->offset.x); putf(b, key->offset.y);
+        }
+    }
+    for (ptrdiff_t i = 0; i < arrlen(d->scene.layers); i++) put32(b, (u32)d->scene.layers[i].rig_bone);
+}
+
 bool doc_save(Doc *d, const char *path) {
     Buf b = {0};
-    put32(&b, VXA_MAGIC); put32(&b, VXA_VERSION);
+    put32(&b, VXA_MAGIC); put32(&b, arrlen(d->bones) ? VXA_VERSION : VXA_WITHOUT_RIG);
     putstr(&b, d->name, 64);
     put32(&b, (u32)d->w); put32(&b, (u32)d->h); put32(&b, (u32)d->fps);
     put32(&b, d->loop_on); put32(&b, (u32)d->loop_a); put32(&b, (u32)d->loop_b);
@@ -136,6 +152,7 @@ bool doc_save(Doc *d, const char *path) {
     put32(&b, (u32)arrlen(d->bitmaps));
     for (ptrdiff_t i = 0; i < arrlen(d->bitmaps); i++) put32(&b, (u32)d->bitmaps[i]);
     put32(&b, d->bg);   // 5
+    if (arrlen(d->bones)) put_rig(&b, d);
     arrfree(bms);
     char tmp[600];
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
@@ -192,6 +209,38 @@ static void get_timeline(Rd *r, Timeline *t) {
     }
     if (t->frame < 1) t->frame = 1;
     if (t->len < 1) t->len = 1;
+}
+
+static void get_rig(Rd *r, Doc *d) {
+    u32 count = getcount(r, 48 + 4 + 16 + 4);
+    if (count > RIG_MAX_BONES) { r->bad = true; return; }
+    for (u32 i = 0; i < count && !r->bad; i++) {
+        RigBone b = {0};
+        getstr(r, b.name, 48);
+        u32 parent = get32(r); b.parent = (int)parent;
+        b.origin.x = getf(r); b.origin.y = getf(r);
+        b.angle = getf(r); b.length = getf(r);
+        u32 nk = getcount(r, 16);
+        if (parent > i || nk > RIG_MAX_KEYS || !isfinite(b.origin.x) || !isfinite(b.origin.y) ||
+            !isfinite(b.angle) || !isfinite(b.length) || b.length <= 0) { r->bad = true; return; }
+        u32 prev = 0;
+        for (u32 j = 0; j < nk && !r->bad; j++) {
+            u32 frame = get32(r);
+            RigKey k = {.frame = (int)frame};
+            k.angle = getf(r); k.offset.x = getf(r); k.offset.y = getf(r);
+            if (frame <= prev || frame > RIG_MAX_KEYS || !isfinite(k.angle) ||
+                !isfinite(k.offset.x) || !isfinite(k.offset.y)) { r->bad = true; break; }
+            arrput(b.keys, k);
+            prev = frame;
+        }
+        arrput(d->bones, b);
+    }
+    for (ptrdiff_t i = 0; i < arrlen(d->scene.layers) && !r->bad; i++) {
+        u32 bone = get32(r);
+        if (bone == UINT32_MAX) d->scene.layers[i].rig_bone = -1;
+        else if (bone <= count) d->scene.layers[i].rig_bone = (int)bone;
+        else r->bad = true;
+    }
 }
 
 Doc *doc_load(const char *path, char *err, int errcap) {
@@ -353,6 +402,7 @@ Doc *doc_load(const char *path, char *err, int errcap) {
         arrfree(map);
     }
     if (file_ver >= 5 && !r.bad) d->bg = get32(&r) | 0xff000000u;
+    if (file_ver >= 7 && !r.bad) get_rig(&r, d);
     free(data);
     // validate references, so a damaged file can't crash the editor
     bool ok = !r.bad && d->w > 0 && d->h > 0 && d->fps > 0 && arrlen(d->scene.layers) > 0;

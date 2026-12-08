@@ -140,6 +140,15 @@ void context_bar(Rect r) {
     }
     case 'A': c_hint("Click a stroke to show its points, drag a point to reshape the stroke"); break;
     case 'I': c_hint("Click the stage to pick a color into the current swatch (fill or stroke)"); break;
+    case 'M': {
+        static const char *modes[] = {"Setup", "Add bones", "Pose"};
+        app.rig_mode = ui_segmented(ui_id("rig-mode"), rect(cx_, bar_.y + 8, 226, 28), modes, 3, app.rig_mode);
+        cx_ += 240;
+        c_hint(app.rig_mode == RIG_ADD ? "Drag a bone. Shift adds a root." :
+               app.rig_mode == RIG_POSE ? "Drag to rotate. Alt: translate. Shift: snap." :
+               "Select a bone, then bind layers in the Rig panel.");
+        break;
+    }
     case 'H': c_hint("Drag to pan. Space works with any tool. Double-click the zoom badge to fit"); break;
     case 'Z': c_hint("Click to zoom in, Alt+click to zoom out. Ctrl+wheel zooms anywhere"); break;
     default: c_hint("This tool arrives in a later milestone"); break;
@@ -1526,6 +1535,7 @@ static void props_tab(Rect r) {
 }
 
 void right_panel(Rect r) {
+    if (app.tool == 'M' && !app.doc->nedit) { rig_panel(r); return; }
     static const char *tabs[] = {"Brushes", "Library", "Properties"};
     Rect tb = cut_top(&r, 40);
     dl_rect(ui.dl, rect(tb.x, tb.y + tb.h - 1, tb.w, 1), C_LINE);

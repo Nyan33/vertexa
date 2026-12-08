@@ -267,6 +267,8 @@ void doc_free(Doc *d) {
     }
     arrfree(d->drawings);
     arrfree(d->bitmaps);
+    for (ptrdiff_t i = 0; i < arrlen(d->bones); i++) arrfree(d->bones[i].keys);
+    arrfree(d->bones);
     arrfree(d->xp.clips);
     free(d);
 }
@@ -275,6 +277,15 @@ Doc *doc_clone(const Doc *src) {
     Doc *d = malloc(sizeof(Doc));
     *d = *src;
     d->scene = timeline_copy(&src->scene);
+    d->bones = NULL;
+    for (ptrdiff_t i = 0; i < arrlen(src->bones); i++) {
+        RigBone b = src->bones[i];
+        b.keys = NULL;
+        if (arrlen(src->bones[i].keys))
+            memcpy(arraddnptr(b.keys, arrlen(src->bones[i].keys)), src->bones[i].keys,
+                   sizeof(RigKey) * arrlen(src->bones[i].keys));
+        arrput(d->bones, b);
+    }
     d->symbols = NULL;
     for (ptrdiff_t i = 0; i < arrlen(src->symbols); i++) {
         Symbol s = src->symbols[i];
@@ -295,6 +306,115 @@ Doc *doc_clone(const Doc *src) {
 }
 
 void doc_touch(Doc *d) { d->version++; }
+
+/* Rig transforms are in parent coordinates. An attached drawing keeps its rest-space coordinates. */
+static Mat rig_bone_matrix(V2 origin, float angle) {
+    return mat_mul(mat_tr(origin.x, origin.y), mat_rot(angle));
+}
+
+static int rig_key_index(const RigBone *b, int frame) {
+    int lo = 0, hi = (int)arrlen(b->keys);
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (b->keys[mid].frame < frame) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+RigKey rig_key_at(const RigBone *b, int frame) {
+    RigKey a = {.frame = 1};
+    int i = rig_key_index(b, frame);
+    if (i < arrlen(b->keys) && b->keys[i].frame == frame) return b->keys[i];
+    if (i) a = b->keys[i - 1];
+    if (i >= arrlen(b->keys) || frame <= a.frame) { a.frame = frame; return a; }
+    RigKey z = b->keys[i];
+    float t = (frame - a.frame) / (float)(z.frame - a.frame);
+    float turn = remainderf(z.angle - a.angle, 2 * VX_PI);
+    return (RigKey){frame, a.angle + turn * t, {lerpf(a.offset.x, z.offset.x, t), lerpf(a.offset.y, z.offset.y, t)}};
+}
+
+bool rig_has_key(const RigBone *b, int frame) {
+    int i = rig_key_index(b, frame);
+    return i < arrlen(b->keys) && b->keys[i].frame == frame;
+}
+
+bool rig_put_key(Doc *d, int bone, RigKey k) {
+    if (bone < 1 || bone > arrlen(d->bones) || k.frame < 1 || k.frame > RIG_MAX_KEYS ||
+        !isfinite(k.angle) || !isfinite(k.offset.x) || !isfinite(k.offset.y)) return false;
+    RigBone *b = &d->bones[bone - 1];
+    int i = rig_key_index(b, k.frame);
+    if (i < arrlen(b->keys) && b->keys[i].frame == k.frame) b->keys[i] = k;
+    else arrins(b->keys, i, k);
+    doc_touch(d);
+    return true;
+}
+
+bool rig_remove_key(Doc *d, int bone, int frame) {
+    if (bone < 1 || bone > arrlen(d->bones)) return false;
+    RigBone *b = &d->bones[bone - 1];
+    int i = rig_key_index(b, frame);
+    if (i >= arrlen(b->keys) || b->keys[i].frame != frame) return false;
+    arrdel(b->keys, i);
+    doc_touch(d);
+    return true;
+}
+
+void rig_evaluate(const Doc *d, int frame, RigMatrix *out) {
+    out[0] = (RigMatrix){mat_id(), mat_id(), mat_id()};
+    for (int i = 1; i <= arrlen(d->bones); i++) {
+        const RigBone *b = &d->bones[i - 1];
+        const RigMatrix *parent = &out[b->parent >= 0 && b->parent < i ? b->parent : 0];
+        RigKey key = frame > 0 ? rig_key_at(b, frame) : (RigKey){0};
+        Mat rest = mat_mul(parent->rest, rig_bone_matrix(b->origin, b->angle));
+        Mat posed = mat_mul(parent->posed, rig_bone_matrix(v2(b->origin.x + key.offset.x, b->origin.y + key.offset.y), b->angle + key.angle));
+        out[i] = (RigMatrix){rest, posed, mat_mul(posed, mat_inv(rest))};
+    }
+}
+
+int rig_add_bone(Doc *d, int parent, V2 origin, V2 tip) {
+    int n = (int)arrlen(d->bones);
+    if (n >= RIG_MAX_BONES || parent < 0 || parent > n) return 0;
+    RigMatrix pose[RIG_MAX_BONES + 1];
+    rig_evaluate(d, 0, pose);
+    Mat inv = mat_inv(pose[parent].rest);
+    origin = mat_ap(inv, origin); tip = mat_ap(inv, tip);
+    float dx = tip.x - origin.x, dy = tip.y - origin.y, length = hypotf(dx, dy);
+    if (!isfinite(length) || length < 0.01f) return 0;
+    RigBone b = {.parent = parent, .origin = origin, .angle = atan2f(dy, dx), .length = length};
+    snprintf(b.name, sizeof(b.name), "Bone %d", n + 1);
+    arrput(d->bones, b);
+    doc_touch(d);
+    return n + 1;
+}
+
+bool rig_delete_bone(Doc *d, int bone) {
+    if (bone < 1 || bone > arrlen(d->bones)) return false;
+    for (int i = 0; i < arrlen(d->bones); i++) if (d->bones[i].parent == bone) return false;
+    arrfree(d->bones[bone - 1].keys);
+    arrdel(d->bones, bone - 1);
+    for (int i = 0; i < arrlen(d->bones); i++) if (d->bones[i].parent > bone) d->bones[i].parent--;
+    for (int i = 0; i < arrlen(d->scene.layers); i++) {
+        int *binding = &d->scene.layers[i].rig_bone;
+        if (*binding == bone) *binding = 0;
+        else if (*binding > bone) --*binding;
+    }
+    doc_touch(d);
+    return true;
+}
+
+int rig_layer_bone(Timeline *t, const Layer *l, int count) {
+    for (int n = 0; l && n < 64; n++) {
+        if (l->rig_bone == -1) return 0;   // explicit override: stay in rest space
+        if (l->rig_bone > 0 && l->rig_bone <= count) return l->rig_bone;
+        int id = l->parent;
+        l = NULL;
+        if (id) for (ptrdiff_t i = 0; i < arrlen(t->layers); i++) {
+            if (t->layers[i].id == id) { l = &t->layers[i]; break; }
+        }
+    }
+    return 0;
+}
 
 // The timeline UI requests a snapshot only for the first actual change in a drag.
 bool doc_set_timing(Doc *d, int len, int loop_a, int loop_b, bool snapshot) {

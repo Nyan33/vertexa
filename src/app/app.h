@@ -94,6 +94,8 @@ typedef struct DocTab {
     float view[3]; bool fitted;   // its stage zoom and offset
 } DocTab;
 
+enum { RIG_SELECT, RIG_ADD, RIG_POSE };
+
 typedef struct {
     Doc *doc;                     // the document shown (the current tab's)
     DocTab **tabs; int tab;       // open documents; tab = the one shown, -1 = none (start screen)
@@ -117,6 +119,7 @@ typedef struct {
     int trim_mode; bool trim_all_layers;
     // selection
     int sel_mode, sel_box, sel_target;
+    int rig_mode, rig_selected;
     // shapes and fills
     float shape_width; bool shape_fill, shape_line;
     int bucket_gap;               // 0 none, 1 small, 2 medium, 3 large
@@ -232,6 +235,10 @@ void st_test_stroke(const V2 *pts, const float *pressure, const float *tilt, int
 void st_invalidate(void);                  // force a stage re-render
 
 // tools
+void rig_tool(UiResp *re);
+void rig_overlay(void);
+void rig_panel(Rect r);
+void rig_cancel(void);
 void trim_tool(UiResp *re);
 void trim_overlay(void);
 void trim_cancel(void);

@@ -47,7 +47,7 @@ static Seg *seg_new(Frame *F, int kind, int level, bool clear) {
 static u32 stroke_tex(int id, int *w, int *h);
 void frame_begin(Frame *F, Target *main, Pool *pool, u32 any_tex) {
     brush_texture_source(stroke_tex);
-    F->nsegs = 0; F->main = main; F->pool = pool; F->w = main->w; F->h = main->h; F->tex = any_tex; F->level = 0;
+    F->nsegs = 0; F->main = main; F->pool = pool; F->w = main->w; F->h = main->h; F->tex = any_tex; F->level = 0; F->rig_rest = false;
     seg_new(F, SEG_DRAW, 0, true);
 }
 DrawList *frame_dl(Frame *F) { return &F->segs[F->nsegs - 1]->dl; }
@@ -753,16 +753,23 @@ static bool layer_skipped(Timeline *t, Layer *l) {
     return R_export && l->type == LT_GUIDE;
 }
 
+static Mat layer_rig_matrix(Timeline *t, Layer *l, Mat view, const RigMatrix *rig, int bones) {
+    if (!rig) return view;
+    int b = rig_layer_bone(t, l, bones);
+    return b ? mat_mul(view, rig[b].delta) : view;
+}
+
 // a mask: the layers under it drawn on their own surface, then kept only where the mask's shapes are
-static void render_masked(Frame *F, Doc *d, Timeline *t, Layer *mask, int frame, Mat m, float alpha, Color tint, int depth) {
+static void render_masked(Frame *F, Doc *d, Timeline *t, Layer *mask, int frame, Mat m, float alpha, Color tint, int depth,
+                          const RigMatrix *rig, int bones) {
     bool group = !tint && frame_push(F);
     for (ptrdiff_t li = arrlen(t->layers) - 1; li >= 0; li--) {
         Layer *l = &t->layers[li];
-        if (l->parent == mask->id && l->type != LT_MASK && !layer_skipped(t, l)) render_layer(F, d, l, frame, m, alpha, tint, depth);
+        if (l->parent == mask->id && l->type != LT_MASK && !layer_skipped(t, l)) render_layer(F, d, l, frame, layer_rig_matrix(t, l, m, rig, bones), alpha, tint, depth);
     }
     if (!group) return;
     if (frame_push(F)) {
-        render_layer(F, d, mask, frame, m, 1, hex(0xffffff), depth);   // coverage only: every shape opaque white
+        render_layer(F, d, mask, frame, layer_rig_matrix(t, mask, m, rig, bones), 1, hex(0xffffff), depth);   // coverage only: every shape opaque white
         frame_pop(F, BLEND_ALPHA, 1);
     }
     frame_pop(F, BLEND_NORMAL, 1);
@@ -770,13 +777,17 @@ static void render_masked(Frame *F, Doc *d, Timeline *t, Layer *mask, int frame,
 
 void render_timeline(Frame *F, Doc *d, Timeline *t, int frame, Mat m, float alpha, Color tint, int depth, bool export_mode) {
     if (depth == 0) R_export = export_mode;
+    int bones = t == &d->scene && (!F->rig_rest || export_mode) ? (int)arrlen(d->bones) : 0;
+    RigMatrix pose[bones + 1];
+    const RigMatrix *rig = bones ? pose : NULL;
+    if (rig) rig_evaluate(d, frame, pose);
     for (ptrdiff_t li = arrlen(t->layers) - 1; li >= 0; li--) {
         Layer *l = &t->layers[li];
         Layer *p = l->parent ? tl_layer(t, l->parent) : NULL;
         if (p && p->type == LT_MASK && !p->hidden && !layer_skipped(t, p)) continue;   // drawn with its mask
-        if (l->type == LT_MASK && !l->hidden) { if (!layer_skipped(t, l)) render_masked(F, d, t, l, frame, m, alpha, tint, depth); continue; }
+        if (l->type == LT_MASK && !l->hidden) { if (!layer_skipped(t, l)) render_masked(F, d, t, l, frame, m, alpha, tint, depth, rig, bones); continue; }
         if (layer_skipped(t, l) || l->type == LT_MASK) continue;
-        render_layer(F, d, l, frame, m, alpha, tint, depth);
+        render_layer(F, d, l, frame, layer_rig_matrix(t, l, m, rig, bones), alpha, tint, depth);
     }
 }
 

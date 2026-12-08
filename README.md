@@ -65,6 +65,11 @@ layers. Locked layers can still stop a cut. A click alone never cuts the artwork
 - Drag or click the timeline ruler to hear a one-frame preview of visible audio layers. **Control > Scrub Audio** turns the preview off without muting ordinary playback.
 - Select one vector fill and open **Properties > Fill**. Choose Solid, Linear gradient or Radial gradient. Select a stop on the ramp (or with the arrow buttons), use **+ / -** to add and remove stops, and click the stop swatch to apply the current Fill color. Position and opacity are separate controls.
 
+## Character Rig (experimental)
+
+Start with **Help > Character Rig Demo**. Use **Bone (M)** to build a hierarchy, bind layers and
+animate poses. See the [Character Rig guide](docs/character-rig.md) for workflow, limitations and the file-format note.
+
 ## Architecture
 
 ```

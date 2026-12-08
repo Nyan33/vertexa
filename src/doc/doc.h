@@ -114,6 +114,7 @@ typedef struct {
     u8 blend;
     int sound;            // audio layers: sound id in the session's sound bank (0 = none)
     int sound_frame;      // the frame the sound starts on
+    int rig_bone;         // scene layer: 1-based bone, 0 inherits from its group
 } Layer;
 
 typedef struct { Layer *layers; int len, active, frame; } Timeline;
@@ -127,6 +128,11 @@ enum { XF_SPARROW, XF_VSLICE, XF_PSYCH };
 typedef struct { char key[64]; char anim[48]; char prefix[64]; int fps; bool loop; float off[2]; } ExportClip;
 typedef struct { int format; char id[48]; float scale, pos[2]; ExportClip *clips; } ExportSettings;
 
+enum { RIG_MAX_BONES = 96, RIG_MAX_KEYS = 100000 };
+typedef struct { int frame; float angle; V2 offset; } RigKey;
+typedef struct { char name[48]; int parent; V2 origin; float angle, length; RigKey *keys; } RigBone;
+typedef struct { Mat rest, posed, delta; } RigMatrix;
+
 typedef struct Doc {
     char name[64];
     char path[512];
@@ -134,6 +140,7 @@ typedef struct Doc {
     bool loop_on; int loop_a, loop_b;
     bool onion_on; int onion_prev, onion_next;
     Timeline scene;
+    RigBone *bones;
     Symbol *symbols;
     int edit[8], nedit;   // symbols being edited in place (empty = the scene)
     Mat edit_m[8];        // where each edited symbol sits in its parent's space
@@ -149,6 +156,15 @@ typedef struct Doc {
 Doc *doc_new(void);
 void doc_free(Doc *d);
 Doc *doc_clone(const Doc *d);
+Doc *rig_demo_doc(void);
+int rig_add_bone(Doc *d, int parent, V2 origin, V2 tip);
+bool rig_delete_bone(Doc *d, int bone);
+RigKey rig_key_at(const RigBone *b, int frame);
+bool rig_has_key(const RigBone *b, int frame);
+bool rig_put_key(Doc *d, int bone, RigKey k);
+bool rig_remove_key(Doc *d, int bone, int frame);
+void rig_evaluate(const Doc *d, int frame, RigMatrix *out);
+int rig_layer_bone(Timeline *t, const Layer *l, int count);
 void doc_touch(Doc *d);
 bool doc_set_timing(Doc *d, int len, int loop_a, int loop_b, bool snapshot);
 

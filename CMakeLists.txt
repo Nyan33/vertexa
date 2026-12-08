@@ -23,6 +23,7 @@ set(VX_SOURCES
     src/gfx/cursors.c
     src/ui/ui.c
     src/doc/doc.c
+    src/doc/rig_demo.c
     src/doc/io.c
     src/doc/bitmap.c
     src/geom/geom.c
@@ -34,6 +35,7 @@ set(VX_SOURCES
     src/app/timeline.c
     src/app/panels.c
     src/app/trim.c
+    src/app/rig.c
     src/app/select.c
     src/app/shapes.c
     src/app/export.c
@@ -113,4 +115,11 @@ if(VX_INPUT_TESTS)
     target_link_options(cutter_test PRIVATE -flto -static)
     target_link_libraries(cutter_test PRIVATE m)
     add_test(NAME cutter COMMAND cutter_test)
+
+    add_executable(rig_test tests/rig.c src/doc/doc.c src/doc/io.c src/doc/rig_demo.c src/doc/bitmap.c)
+    target_include_directories(rig_test PRIVATE src third_party)
+    target_compile_definitions(rig_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_options(rig_test PRIVATE -static)
+    target_link_libraries(rig_test PRIVATE m)
+    add_test(NAME character_rig COMMAND rig_test)
 endif()

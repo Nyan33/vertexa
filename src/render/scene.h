@@ -27,6 +27,7 @@ typedef struct {
     u32 tex;                   // a valid texture view for bindings that sample nothing
     Target *main; Pool *pool;
     int level;                 // the surface drawn into now
+    bool rig_rest;             // stage artwork editing; exports always evaluate the pose
     int last_at[GROUP_MAX + 1];   // the latest segment drawing into each level
 } Frame;
 

@@ -154,6 +154,21 @@ bool export_clip_bounds(Doc *d, const ClipSrc *cs, int n, float b[4]) {
     for (int i = 0; i < n; i++) {
         Timeline *t = clip_tl(d, &cs[i]);
         if (!t) continue;
+        if (t == &d->scene && arrlen(d->bones)) {
+            for (int f = cs[i].f0; f <= cs[i].f1; f++) {
+                RigMatrix pose[RIG_MAX_BONES + 1];
+                rig_evaluate(d, f, pose);
+                for (int li = 0; li < arrlen(t->layers); li++) {
+                    Layer *l = &t->layers[li];
+                    if (l->type == LT_FOLDER || l->type == LT_AUDIO || l->type == LT_CAMERA || l->type == LT_GUIDE || tl_hidden(t, l)) continue;
+                    Key *k = doc_key_for(l, f);
+                    if (!k || k->d < 0 || f > l->len) continue;
+                    int bone = rig_layer_bone(t, l, (int)arrlen(d->bones));
+                    any |= drawing_bounds(d, &d->drawings[k->d], f - k->f, pose[bone].delta, b, 0);
+                }
+            }
+            continue;
+        }
         for (ptrdiff_t li = 0; li < arrlen(t->layers); li++) {
             Layer *l = &t->layers[li];
             if (l->type == LT_FOLDER || l->type == LT_AUDIO || l->type == LT_CAMERA || l->type == LT_GUIDE || tl_hidden(t, l)) continue;

@@ -11,7 +11,7 @@
 typedef struct {
     int rw, rh; float z, ox, oy;
     u32 version; int frame, sframe, nedit; bool onion; int op, on; u32 active;
-    bool drawing, playing, cam_view; u32 live_n, force, sel;
+    bool drawing, playing, cam_view, rig_rest; u32 live_n, force, sel;
 } RenderKey;
 
 static struct {
@@ -428,7 +428,7 @@ void stage_ui(Rect r) {
 
     char t = app.tool;
     V2 current_mouse = ui.in.mouse;
-    const bool cut_press = t == 'C' && ui.in.pressed[MB_LEFT] && ui.left_press_event;
+    const bool cut_press = (t == 'C' || t == 'M') && ui.in.pressed[MB_LEFT] && ui.left_press_event;
     if (cut_press) ui.in.mouse = ui.left_press_pos;
     bool stage_blocked = cut_press ? rect_has(pill, ui.in.mouse) || (has_cam && rect_has(cb, ui.in.mouse)) : zre.hover;
     UiResp re = stage_blocked ? (UiResp){0} : ui_interact(ui_id("stage"), r);
@@ -448,6 +448,7 @@ void stage_ui(Rect r) {
     Layer *al = doc_active(app.doc);
     bool cam_edit = al && al->type == LT_CAMERA && !app.doc->nedit;   // the camera layer is active: the stage moves the camera
     if (t != 'C' || pan_mode || S.panning || cam_edit || app_modal()) trim_cancel();
+    if (t != 'M' || pan_mode || S.panning || cam_edit || app_modal() || app.doc->nedit) rig_cancel();
     if (!pan_mode && !S.panning && cam_edit && t != 'Z') camera_tool(&re);
     else if (!pan_mode && !S.panning) {
         switch (t) {
@@ -466,6 +467,7 @@ void stage_ui(Rect r) {
             }
             break;
         case 'C': if (!app_modal()) trim_tool(&re); break;
+        case 'M': if (!app_modal()) rig_tool(&re); break;
         case 'V': case 'A': case 'Q': case 'L': select_tool(&re, t); break;
         case 'N': case 'R': case 'O': shape_tool(&re, t); break;
         case 'K':
@@ -503,6 +505,7 @@ void stage_ui(Rect r) {
     if (cam_edit) {}
     else if (t == 'V' || t == 'A' || t == 'Q' || t == 'L') select_overlay();
     if (t == 'C' && !cam_edit) trim_overlay();
+    if (t == 'M' && !cam_edit && !app.doc->nedit) rig_overlay();
     breadcrumbs(r);
     dl_pop_clip(ui.dl);
 
@@ -582,6 +585,7 @@ int stage_lists(DrawList **out, int cap) {
     key.version = d->version; key.frame = t->frame; key.sframe = d->scene.frame; key.nedit = d->nedit;
     key.onion = d->onion_on; key.op = d->onion_prev; key.on = d->onion_next;
     key.active = (u32)t->active; key.drawing = S.drawing; key.playing = app.playing; key.cam_view = S.cam_view;
+    key.rig_rest = !app.playing && (app.tool != 'M' || app.rig_mode != RIG_POSE);
     key.live_n = S.drawing ? (u32)arrlen(S.b.pts) : 0; key.force = S.force; key.sel = select_signature();
     if (S.valid && !S.drawing && !preview && memcmp(&key, &S.last, sizeof(key)) == 0) { S.F.nsegs = 0; return 0; }
     S.last = key; S.valid = true;
@@ -590,13 +594,14 @@ int stage_lists(DrawList **out, int cap) {
     Mat view = mat_mul(mat_tr(S.ox * sc, S.oy * sc), mat_scale(S.z * sc, S.z * sc));
     Mat em = mat_mul(view, mat_mul(camera_view_matrix(), doc_edit_matrix(d)));
     frame_begin(&S.F, &S.tgt, &S.pool, font_view());
+    S.F.rig_rest = key.rig_rest;
     paper(frame_dl(&S.F), view, d);
 
     // editing a symbol: the scene stays visible, dimmed, for context
     if (d->nedit) render_timeline(&S.F, d, &d->scene, d->scene.frame, view, 0.28f, 0, 0, false);
 
     // onion skin: neighbouring keyframes of every visible layer, under the current frame
-    if (d->onion_on && !app.playing) {
+    if (d->onion_on && !app.playing && (key.rig_rest || !arrlen(d->bones) || d->nedit)) {
         for (ptrdiff_t li = arrlen(t->layers) - 1; li >= 0; li--) {
             Layer *l = &t->layers[li];
             if (l->type == LT_FOLDER || doc_hidden(d, l)) continue;

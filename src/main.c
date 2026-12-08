@@ -18,7 +18,7 @@ static struct {
     float scale;
     u64 last;
     double last_press; V2 last_press_pos;
-    const char *capture; int capture_frame; bool demo, selftest;
+    const char *capture; int capture_frame; bool demo, selftest, rig_demo;
     int page; bool save_test;    // --selftest=settings-*
     bool home, splash;           // start screen / splash (a plain launch, or --home / --splash)
     bool pen_log;                // --pen-log: pen input written to %APPDATA%/Vertexa/pen-log.txt
@@ -747,6 +747,7 @@ static void init(void) {
     app_init();
     stage_init();
     if (M.demo) stage_demo();
+    if (M.rig_demo) { app_set_doc(rig_demo_doc()); app.tool = 'M'; app.rig_mode = RIG_POSE; }
     if (M.open) app_open_path(M.open);
     if (M.goto_frame > 0) doc_tl(app.doc)->frame = M.goto_frame;
     if (M.goto_layer > 0 && M.goto_layer <= arrlen(doc_tl(app.doc)->layers)) { doc_tl(app.doc)->active = doc_tl(app.doc)->layers[M.goto_layer - 1].id; app.right_tab = 2; }
@@ -943,6 +944,7 @@ static void event(const sapp_event *e) {
         break;
     case SAPP_EVENTTYPE_UNFOCUSED:
         trim_cancel();
+        rig_cancel();
         memset(in->down, 0, sizeof(in->down));
         memset(in->key_down, 0, sizeof(in->key_down));
         break;
@@ -973,6 +975,7 @@ sapp_desc sokol_main(int argc, char *argv[]) {
         else if (!strcmp(argv[i], "--splash")) { M.splash = true; M.home = true; }
         else if (!strncmp(argv[i], "--bench=", 8)) { M.bench = (float)atof(argv[i] + 8); M.demo = true; }
         else if (!strcmp(argv[i], "--demo")) M.demo = true;
+        else if (!strcmp(argv[i], "--rig-demo")) M.rig_demo = true;
         else if (!strncmp(argv[i], "--open=", 7)) M.open = argv[i] + 7;
         else if (!strncmp(argv[i], "--frame=", 8)) M.goto_frame = atoi(argv[i] + 8);
         else if (!strncmp(argv[i], "--layer=", 8)) M.goto_layer = atoi(argv[i] + 8);

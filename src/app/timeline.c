@@ -572,6 +572,17 @@ static void grid(Rect fr, int *rows, int nrows) {
         if (p < f) R(rect(X(p) + 1, ruler.y + M_RULER_H - 3, X(f) - X(p) - 1, 2), C_PREV);
         R(rect(X(f + 1) + 1, ruler.y + M_RULER_H - 3, X(f + 1 + d->onion_next) - X(f + 1) - 1, 2), C_NEXT);
     }
+    if (app.tool == 'M' && !d->nedit && app.rig_selected > 0 && app.rig_selected <= arrlen(d->bones)) {
+        const RigBone *bone = &d->bones[app.rig_selected - 1];
+        for (int i = 0; i < arrlen(bone->keys); i++) {
+            int k = bone->keys[i].frame;
+            if (k < f_first || k > f_last) continue;
+            float x = MID(k), y = ruler.y + 10;
+            Color c = hex(0xf4b675);
+            dl_tri(ui.dl, v2(x - 4, y), v2(x, y - 4), v2(x + 4, y), c);
+            dl_tri(ui.dl, v2(x - 4, y), v2(x + 4, y), v2(x, y + 4), c);
+        }
+    }
     RR(X(len + 1) - 1, ruler.y + 4, 3, M_RULER_H - 9, 1.5f, T.drag == DRAG_END ? hex(0xffffff) : col_mix(C_TX2, C_TX, 0.6f));
     char fs[16]; snprintf(fs, sizeof(fs), "%d", f);
     float bw = MAX(cw - 1, font_width(F_MONO_SEMI, fs) + 7);

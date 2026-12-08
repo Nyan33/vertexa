@@ -724,6 +724,7 @@ static void menu_contents(int m) {
         if (ui_menu_item("Last Frame", act_keys(ACT_LAST), true, false)) doc_tl(d)->frame = doc_tl(d)->len;
         break;
     case 6:
+        if (ui_menu_item("Character Rig Demo", NULL, true, false)) { app_set_doc(rig_demo_doc()); app.tool = 'M'; app.rig_mode = RIG_POSE; }
         if (ui_menu_item("Keyboard Shortcuts", act_keys(ACT_SHORTCUTS), true, false)) settings_open(SET_KEYS);
         if (ui_menu_item("About Vertexa", NULL, true, false)) app_toast("Vertexa Alpha. Vector animation drawn on the GPU");
         break;
