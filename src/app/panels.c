@@ -141,12 +141,13 @@ void context_bar(Rect r) {
     case 'A': c_hint("Click a stroke to show its points, drag a point to reshape the stroke"); break;
     case 'I': c_hint("Click the stage to pick a color into the current swatch (fill or stroke)"); break;
     case 'M': {
-        static const char *modes[] = {"Setup", "Add bones", "Pose"};
-        app.rig_mode = ui_segmented(ui_id("rig-mode"), rect(cx_, bar_.y + 8, 226, 28), modes, 3, app.rig_mode);
-        cx_ += 240;
+        static const char *modes[] = {"Setup", "Add bones", "Pose", "IK Pose"};
+        app.rig_mode = ui_segmented(ui_id("rig-mode"), rect(cx_, bar_.y + 8, 290, 28), modes, 4, app.rig_mode);
+        cx_ += 304;
         c_hint(app.rig_mode == RIG_ADD ? "Drag a bone. Shift adds a root." :
                app.rig_mode == RIG_POSE ? "Drag to rotate. Alt: translate. Shift: snap." :
-               "Select a bone, then bind layers in the Rig panel.");
+               app.rig_mode == RIG_IK ? "Drag a child bone to place its tip. Shift flips the bend." :
+               "Drag a joint or tip to edit rest pose; bind layers in the Rig panel.");
         break;
     }
     case 'H': c_hint("Drag to pan. Space works with any tool. Double-click the zoom badge to fit"); break;
@@ -1390,6 +1391,116 @@ static void instance_effects(float *yy, Rect r, Item *it) {
     *yy = y;
 }
 
+// Render actual graphic-symbol frames in the same pipeline as the stage. Only one
+// page is resident; its small targets are reused when browsing long symbols.
+enum { PICKER_SLOTS = 4, PICKER_PX = 128 };
+typedef struct { Target target; Frame render; int sym, frame; } PickerThumb;
+static struct { PickerThumb thumbs[PICKER_SLOTS]; Pool pool; PipeSet pipes; bool open, initialized; } FP;
+
+void frame_picker_begin(void) { FP.open = false; }
+
+int frame_picker_lists(DrawList **out, int cap) {
+    if (!FP.open) return 0;
+    int n = 0;
+    Doc *d = app.doc;
+    for (int i = 0; i < PICKER_SLOTS; i++) {
+        PickerThumb *p = &FP.thumbs[i];
+        if (!p->frame) continue;
+        Timeline *t = doc_symbol_tl(d, p->sym);
+        if (!t) { p->frame = 0; continue; }
+        Item probe = {.kind = IT_INSTANCE, .loop = LOOP_SINGLE, .sym = p->sym, .first = p->frame, .m = mat_id(), .alpha = 1};
+        float b[] = {1e30f, 1e30f, -1e30f, -1e30f};
+        frame_begin(&p->render, &p->target, &FP.pool, font_view());
+        if (item_bounds_m(d, &probe, 0, mat_id(), b, 0)) {
+            float s = (PICKER_PX - 18.0f) / MAX(1.0f, MAX(b[2] - b[0], b[3] - b[1]));
+            Mat m = {s, 0, 0, s, PICKER_PX * .5f - s * (b[0] + b[2]) * .5f,
+                                   PICKER_PX * .5f - s * (b[1] + b[3]) * .5f};
+            render_timeline(&p->render, d, t, p->frame, m, 1, 0, 0, true);
+        }
+        if (p->render.nsegs > cap - n) { p->frame = 0; continue; }
+        n += frame_lists(&p->render, out + n, cap - n);
+    }
+    return n;
+}
+
+void frame_picker_render(void) {
+    if (!FP.open) return;
+    static const float clear[4] = {0.11f, 0.11f, 0.13f, 1};
+    for (int i = 0; i < PICKER_SLOTS; i++) if (FP.thumbs[i].frame)
+        frame_passes(&FP.thumbs[i].render, &FP.pipes, clear);
+}
+
+static void frame_picker(float *y, Rect r, Item *it) {
+    static int page;
+    static bool edit_exposure; // default: auto key when picking a drawing
+    Doc *d = app.doc;
+    Layer *l = doc_active(d);
+    int sym = it->sym, frame = doc_tl(d)->frame, idx = select_item_index(), len = doc_symbol_len(d, sym);
+    if (idx < 0 || !l) return;
+    Key *k = doc_key_for(l, frame);
+    int current = symbol_frame(d, it, k ? frame - k->f : 0);
+    float x = r.x + 16, w = r.w - 32;
+    Rect anchor = rect(x, *y, w, 28);
+    char title[68];
+    const char *label = doc_symbol_frame_label(d, sym, current);
+    if (*label) snprintf(title, sizeof(title), "Frame Picker: %d / %s", current, label);
+    else snprintf(title, sizeof(title), "Frame Picker: %d / %d", current, len);
+    UiId id = ui_id("frame-picker");
+    if (ui_text_button(id, anchor, title, ui_popup_is_open(id))) {
+        page = (current - 1) / PICKER_SLOTS;
+        ui_open_popup(id, anchor);
+    }
+    *y += 36;
+    if (!ui_popup_begin(id, rect(anchor.x, anchor.y + 32, MAX(290, w), 258))) return;
+    if (!FP.initialized) {
+        FP.pipes = gfx_make_pipes(1, SG_PIXELFORMAT_RGBA8, SG_PIXELFORMAT_DEPTH_STENCIL);
+        for (int i = 0; i < PICKER_SLOTS; i++) target_make(&FP.thumbs[i].target, PICKER_PX, PICKER_PX, 1);
+        FP.initialized = true;
+    }
+    FP.open = true;
+    int pages = (len - 1) / PICKER_SLOTS + 1;
+    page = CLAMP(page, 0, pages - 1);
+    Rect row = ui_menu_row(30);
+    float bw = (row.w - 12) / 3;
+    if (ui_text_button(ui_id("fp-prev"), rect(row.x + 2, row.y, bw, 26), "< Prev", page > 0) && page > 0) page--;
+    if (ui_text_button(ui_id("fp-next"), rect(row.x + row.w - bw - 2, row.y, bw, 26), "Next >", page + 1 < pages) && page + 1 < pages) page++;
+    snprintf(title, sizeof(title), "%d / %d", page + 1, pages);
+    font_draw_in(ui.dl, F_MONO, rect(row.x + bw + 2, row.y, bw, 26), ALIGN_CENTER, title, C_TX);
+    row = ui_menu_row(31);
+    if (ui_text_button(ui_id("fp-auto"), rect_inset(row, 2, 2), edit_exposure ? "Auto Key: Off (edit exposure)" : "Auto Key: On", !edit_exposure))
+        edit_exposure = !edit_exposure;
+    bool enabled = !app.playing && doc_can_pick_symbol_frame(d, l, frame, idx, !edit_exposure);
+    if (!enabled) ui_menu_header(st_cannot_edit() ? st_cannot_edit() : app.playing ? "Stop playback to edit" : "Choose a tween key or turn Auto Key off");
+    else ui_menu_header("Choose a drawing to hold");
+    int chosen = 0;
+    bool same = it->loop == LOOP_SINGLE;
+    for (int i = 0; i < PICKER_SLOTS; i++) {
+        PickerThumb *p = &FP.thumbs[i];
+        int f = page * PICKER_SLOTS + i + 1;
+        p->sym = sym; p->frame = f <= len ? f : 0;
+        if (!(i % 2)) row = ui_menu_row(81);
+        if (!p->frame) continue;
+        Rect tile = rect(row.x + (row.w * .5f) * (i % 2) + 2, row.y + 2, row.w * .5f - 4, 76);
+        UiResp re = ui_interact(ui_idi("fp-tile", f), tile);
+        dl_rrect(ui.dl, tile, 5, re.hover && enabled ? C_S4 : C_S2);
+        if (f == current) dl_rrect_border(ui.dl, tile, 5, 1, C_AC);
+        dl_image(ui.dl, rect(tile.x + 6, tile.y + 6, 62, 62), p->target.v_tex.id, 0xffffffff, 0, 0, 1, 1);
+        const char *name = doc_symbol_frame_label(d, sym, f);
+        snprintf(title, sizeof(title), "Frame %d", f);
+        font_draw_in(ui.dl, F_SMALL, rect(tile.x + 74, tile.y + (*name ? 15 : 25), tile.w - 76, 20), ALIGN_LEFT, title, C_TX);
+        if (*name) font_draw_in(ui.dl, F_SMALL, rect(tile.x + 74, tile.y + 37, tile.w - 76, 20), ALIGN_LEFT, name, C_TX2);
+        if (re.clicked && enabled) chosen = f;
+    }
+    ui_popup_end();
+    if (chosen) {
+        ui.popup = 0;
+        if (!same || chosen != current || (!edit_exposure && k && frame != k->f)) {
+            app_commit();
+            if (doc_pick_symbol_frame(d, l, frame, idx, chosen, !edit_exposure)) select_item_index_set(idx);
+        }
+    }
+}
+
 static void props_tab(Rect r) {
     Doc *d = app.doc;
     Layer *l = doc_active(d);
@@ -1448,7 +1559,11 @@ static void props_tab(Rect r) {
         snprintf(s2, sizeof(s2), "%d%%", (int)roundf(it->alpha * 100));
         font_draw_in(ui.dl, F_MONO_MED, rect(fx + fw - 42, y, 42, 30), ALIGN_RIGHT, s2, C_TX);
         y += 40;
-        instance_effects(&y, r, it);
+        if (sy->type == SYM_GRAPHIC) {
+            frame_picker(&y, r, it);
+            it = select_first(); // selecting a frame can clone the current drawing
+        }
+        if (it) instance_effects(&y, r, it);
         y += 14;
     }
     if (l && l->type != LT_FOLDER) {

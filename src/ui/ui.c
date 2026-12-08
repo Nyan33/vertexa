@@ -128,6 +128,11 @@ void ui_menu_header(const char *label) {
     font_draw_in(ui.dl, F_SMALL, rect_inset(r, 9, 0), ALIGN_LEFT, label, C_TX3);
     menu_y += 24;
 }
+Rect ui_menu_row(float h) {
+    Rect r = {menu_r.x + 5, menu_y, menu_r.w - 10, h};
+    menu_y += h;
+    return r;
+}
 void ui_menu_sep(void) {
     dl_rect(ui.dl, rect(menu_r.x + 9, menu_y + 4, menu_r.w - 18, 1), C_LINE2);
     menu_y += 9;

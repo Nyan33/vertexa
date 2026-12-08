@@ -62,6 +62,13 @@ static void sel_add(int i) {
 }
 static void sel_remove(int i) { for (ptrdiff_t k = 0; k < arrlen(SL.idx); k++) if (SL.idx[k] == i) { arrdel(SL.idx, k); return; } }
 
+int select_item_index(void) { return select_first() && select_count() == 1 ? SL.idx[0] : -1; }
+void select_item_index_set(int i) {
+    select_clear();
+    Drawing *dr = sel_drawing();
+    if (dr && i >= 0 && i < arrlen(dr->items)) sel_add(i);
+}
+
 static bool target_ok(const Item *it) {
     if (it->erase) return false;
     if (item_placed(it)) return true;
@@ -311,8 +318,15 @@ static void enter_instance(Drawing *dr, int k) {
     Doc *d = app.doc;
     int sym = it->sym;
     Mat m = it->m;
+    int parent_frame = doc_tl(d)->frame;
+    Layer *l = doc_active(d);
+    Key *key = l ? doc_key_for(l, parent_frame) : NULL;
+    int displayed = symbol_frame(d, it, key ? parent_frame - key->f : 0);
+    int level = d->nedit;
     select_clear();
     doc_enter_symbol(d, sym, m);
+    if (d->nedit == level) return;
+    doc_tl(d)->frame = displayed;
     app_toast("Editing %s. Double-click empty space or use the crumbs to go back", doc_symbol(d, sym)->name);
 }
 

@@ -132,7 +132,7 @@ enum { RIG_MAX_BONES = 96, RIG_MAX_KEYS = 100000 };
 typedef struct { int frame; float angle; V2 offset; } RigKey;
 typedef struct { char name[48]; int parent; V2 origin; float angle, length; RigKey *keys; } RigBone;
 typedef struct { Mat rest, posed, delta; } RigMatrix;
-
+typedef struct { int upper, lower; RigKey a, b; V2 joint; Mat space; float rest_a, rest_b, length, bend; } RigIK;
 typedef struct Doc {
     char name[64];
     char path[512];
@@ -152,6 +152,12 @@ typedef struct Doc {
     Color bg;             // background colour (the stage paper)
     u32 version;          // bumped on every content change
 } Doc;
+
+bool rig_ik_init(const Doc *d, int bone, int frame, RigIK *ik);
+bool rig_ik_solve(const RigIK *ik, V2 target, bool flip, RigKey *a, RigKey *b);
+bool rig_adjust_rest(Doc *d, int bone, V2 at, bool tip);
+bool rig_can_reparent(const Doc *d, int bone, int parent);
+int rig_reparent(Doc *d, int bone, int parent); // remaps scene binding IDs; returns new selection
 
 Doc *doc_new(void);
 void doc_free(Doc *d);
@@ -177,6 +183,10 @@ void doc_enter_symbol(Doc *d, int id, Mat m);
 Mat doc_edit_matrix(Doc *d);                   // editing space -> scene space
 void doc_exit_symbol(Doc *d);                 // one level up
 int doc_symbol_len(Doc *d, int id);
+const char *doc_symbol_frame_label(Doc *d, int id, int frame);
+// Set one graphic instance. Auto Key splits an ordinary held exposure, not a tween.
+bool doc_can_pick_symbol_frame(Doc *d, Layer *l, int frame, int item, bool auto_key);
+bool doc_pick_symbol_frame(Doc *d, Layer *l, int frame, int item, int variant, bool auto_key);
 
 Layer *doc_layer(Doc *d, int id);
 int doc_layer_index(Doc *d, int id);

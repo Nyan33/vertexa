@@ -75,6 +75,7 @@ void ui_close_popup(void);
 bool ui_popup_begin(UiId id, Rect r);   // returns true while open; draws the panel
 void ui_popup_end(void);
 bool ui_menu_item(const char *label, const char *shortcut, bool enabled, bool checked);
+Rect ui_menu_row(float h); // for custom controls inside an open popup
 bool ui_menu_item_ic(int icon, const char *label, const char *shortcut, bool enabled, bool checked);
 void ui_menu_sep(void);
 void ui_menu_header(const char *label);

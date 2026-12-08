@@ -44,8 +44,98 @@ static void fk(void) {
     doc_free(d); hist_clear();
 }
 
+static void ik_and_setup(void) {
+    Doc *d = doc_new();
+    int root = rig_add_bone(d, 0, v2(4,2), v2(14,2));
+    int elbow = rig_add_bone(d, root, v2(14,2), v2(22,2));
+    int control = rig_add_bone(d, 0, v2(0,0), v2(0,8));
+    doc_active(d)->rig_bone = elbow;
+    assert(!rig_can_reparent(d, root, elbow));  // no cycles
+    assert(rig_adjust_rest(d, root, v2(14,2), true));
+    near(d->bones[elbow-1].origin.x, 10);
+    near(d->bones[elbow-1].origin.y, 0);
+    assert(rig_adjust_rest(d, root, v2(4,12), true));
+    RigMatrix pose[RIG_MAX_BONES+1];
+    rig_evaluate(d, 0, pose);
+    V2 p = mat_ap(pose[elbow].rest, v2(8,0));
+    near(p.x, 12); near(p.y, 12);
+    hist_commit(d);
+    root = rig_reparent(d, root, control);
+    elbow = doc_active(d)->rig_bone;
+    assert(root > 1 && elbow > root);
+    rig_evaluate(d, 0, pose);
+    V2 q = mat_ap(pose[elbow].rest, v2(8,0));
+    near(q.x, p.x); near(q.y, p.y);
+    RigIK ik;
+    RigKey a, b;
+    V2 target = v2(15,4);
+    assert(rig_ik_init(d, elbow, 8, &ik));
+    for (int flip = 0; flip < 2; flip++) {
+        assert(rig_ik_solve(&ik, target, flip, &a, &b));
+        assert(rig_put_key(d, ik.upper, a) && rig_put_key(d, ik.lower, b));
+        rig_evaluate(d, 8, pose);
+        q = mat_ap(pose[elbow].posed, v2(8,0));
+        near(q.x, target.x); near(q.y, target.y);
+    }
+    assert(rig_ik_solve(&ik, v2(104,2), false, &a, &b));
+    assert(rig_put_key(d, ik.upper, a) && rig_put_key(d, ik.lower, b));
+    rig_evaluate(d, 8, pose);
+    q = mat_ap(pose[elbow].posed, v2(8,0));
+    near(q.x, 22); near(q.y, 2);  // unreachable target clamps to reach
+    assert(!rig_can_reparent(d, root, 0));
+    d = hist_undo(d);
+    assert(doc_active(d)->rig_bone == 2);
+    doc_free(d); hist_clear();
+}
+
+static Layer *named_layer(Doc *d, const char *name) {
+    for (int i = 0; i < arrlen(d->scene.layers); i++) if (!strcmp(d->scene.layers[i].name, name)) return &d->scene.layers[i];
+    return NULL;
+}
+static void verify_demo_symbols(Doc *d) {
+    const char *layers[] = {"Eyes - Graphic symbol", "Mouth - Graphic symbol", "Hand - Graphic symbol"};
+    const char *labels[] = {"Blink", "Ah", "Fist"};
+    int f[] = {19, 15, 33}, z[] = {22, 24, 42};
+    for (int i = 0; i < 3; i++) {
+        Layer *l = named_layer(d, layers[i]);
+        assert(l && l->rig_bone > 0);
+        Drawing *prior = doc_drawing_at(d, l, f[i]-1);
+        Drawing *during = doc_drawing_at(d, l, f[i]);
+        Drawing *after = doc_drawing_at(d, l, z[i]);
+        assert(prior && during && after && prior != during && during != after);
+        const Item *a = &prior->items[0], *b = &during->items[0], *c = &after->items[0];
+        assert(a->kind == IT_INSTANCE && a->sym == b->sym && a->sym == c->sym);
+        assert(a->loop == LOOP_SINGLE && b->loop == LOOP_SINGLE && c->loop == LOOP_SINGLE);
+        assert(a->first == 1 && b->first == 2 && c->first == 1);
+        assert(!strcmp(doc_symbol_frame_label(d, a->sym, 2), labels[i]));
+    }
+}
+static void switches(void) {
+    Doc *d = rig_demo_doc();
+    verify_demo_symbols(d);
+    Layer *l = named_layer(d, "Eyes - Graphic symbol");
+    l->keys[0].tw = TW_CLASSIC;
+    assert(!doc_pick_symbol_frame(d, l, 10, 0, 2, true));
+    assert(doc_pick_symbol_frame(d, l, 10, 0, 2, false));
+    assert(!doc_key_at(l, 10) && doc_drawing_at(d, l, 9)->items[0].first == 2);
+    l->keys[0].tw = TW_NONE;
+    hist_commit(d);
+    assert(doc_pick_symbol_frame(d, l, 12, 0, 1, true));
+    assert(doc_drawing_at(d, l, 11)->items[0].first == 2);
+    assert(doc_drawing_at(d, l, 12)->items[0].first == 1);
+    assert(!doc_pick_symbol_frame(d, l, 13, 0, 99, true));
+    l->locked = true;
+    assert(!doc_pick_symbol_frame(d, l, 14, 0, 2, true));
+    d = hist_undo(d);
+    l = named_layer(d, "Eyes - Graphic symbol");
+    assert(!doc_key_at(l, 12) && doc_drawing_at(d, l, 12)->items[0].first == 2);
+    doc_free(d); hist_clear();
+}
+
 int main(int argc, char **argv) {
     fk();
+    ik_and_setup();
+    switches();
     Doc *d = rig_demo_doc();
     assert(arrlen(d->bones) == 5 && arrlen(d->scene.layers) > 6);
     RigMatrix pose[RIG_MAX_BONES+1], copy[RIG_MAX_BONES+1];
@@ -55,6 +145,7 @@ int main(int argc, char **argv) {
     char err[160];
     Doc *loaded = doc_load(path, err, sizeof(err));
     assert(loaded && arrlen(loaded->bones) == 5 && loaded->scene.len == 48);
+    verify_demo_symbols(loaded);
     rig_evaluate(loaded, 18, copy);
     for (int i = 0; i <= 5; i++) assert(mat_eq(copy[i].delta, pose[i].delta));
     for (int i = 0; i < arrlen(d->scene.layers); i++) assert(d->scene.layers[i].rig_bone == loaded->scene.layers[i].rig_bone);
@@ -68,6 +159,6 @@ int main(int argc, char **argv) {
     u32 hdr[2];
     assert(f && fread(hdr, sizeof(*hdr), 2, f) == 2 && hdr[1] == 6);
     fclose(f); remove("plain-rig-test.vxa"); doc_free(d);
-    puts("PASS: bone hierarchy, interpolation, undo, demo save/reopen and unrigged format compatibility");
+    puts("PASS: FK/IK, rest edits, safe reparent, Graphic switches, undo, save/reopen and format compatibility");
     return 0;
 }

@@ -827,6 +827,7 @@ static void frame(void) {
         }
     }
     ui_begin(fw / M.scale, fh / M.scale, M.scale, dt);
+    frame_picker_begin();
     app_frame();
     if (M.splash) {   // the splash holds a moment, then fades into the start screen
         M.splash_t += dt;
@@ -848,12 +849,14 @@ static void frame(void) {
     if (M.bench > 0 && M.frames > 20) M.bench_cpu += stm_sec(stm_since(t_stage));
     n += export_lists(lists + n, 2000);
     n += exporter_lists(lists + n, 2000);
+    n += frame_picker_lists(lists + n, 190);
     lists[n++] = &ui.base;
     lists[n++] = &ui.over;
     gfx_upload(lists, n);
     stage_render();
     export_render();
     exporter_render();
+    frame_picker_render();
     export_after_render();
     sg_begin_pass(&(sg_pass){
         .action = {.colors[0] = {.load_action = SG_LOADACTION_CLEAR, .clear_value = {0.055f, 0.055f, 0.063f, 1}}},

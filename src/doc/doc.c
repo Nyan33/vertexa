@@ -388,6 +388,103 @@ int rig_add_bone(Doc *d, int parent, V2 origin, V2 tip) {
     return n + 1;
 }
 
+// Analytic two-link IK, baked to ordinary FK keys. Anchoring the upper joint
+// and working in its parent's space also supports rotated roots and offsets.
+bool rig_ik_init(const Doc *d, int bone, int frame, RigIK *ik) {
+    if (bone <= 0 || bone > arrlen(d->bones) || frame < 1 || frame > RIG_MAX_KEYS) return false;
+    const RigBone *b = &d->bones[bone - 1];
+    if (!b->parent) return false;
+    const RigBone *a = &d->bones[b->parent - 1];
+    RigMatrix pose[RIG_MAX_BONES + 1];
+    rig_evaluate(d, frame, pose);
+    RigKey ka = rig_key_at(a, frame), kb = rig_key_at(b, frame);
+    V2 v = v2(b->origin.x + kb.offset.x, b->origin.y + kb.offset.y);
+    if (hypotf(v.x, v.y) < .01f || b->length < .01f) return false;
+    float bend = remainderf(b->angle + kb.angle - atan2f(v.y, v.x), 2 * VX_PI);
+    *ik = (RigIK){b->parent, bone, ka, kb, v, mat_inv(pose[a->parent].posed), a->angle, b->angle, b->length, bend < -1e-5f ? -1 : 1};
+    ik->space = mat_mul(mat_tr(-a->origin.x - ka.offset.x, -a->origin.y - ka.offset.y), ik->space);
+    return true;
+}
+
+bool rig_ik_solve(const RigIK *ik, V2 target, bool flip, RigKey *a, RigKey *b) {
+    V2 p = mat_ap(ik->space, target);
+    float l1 = hypotf(ik->joint.x, ik->joint.y), l2 = ik->length;
+    float distance = hypotf(p.x, p.y);
+    if (!isfinite(distance)) return false;
+    float d = CLAMP(distance, MAX(.0001f, fabsf(l1 - l2)), l1 + l2);
+    float link = atan2f(ik->joint.y, ik->joint.x);
+    float aim = distance > .0001f ? atan2f(p.y, p.x) : ik->rest_a + ik->a.angle + link;
+    float turn = acosf(CLAMP((d * d - l1 * l1 - l2 * l2) / (2 * l1 * l2), -1.0f, 1.0f)) * ik->bend * (flip ? -1 : 1);
+    float heading = aim - atan2f(l2 * sinf(turn), l1 + l2 * cosf(turn));
+    *a = ik->a; *b = ik->b;
+    a->angle += remainderf(heading - link - ik->rest_a - a->angle, 2 * VX_PI);
+    b->angle += remainderf(link + turn - ik->rest_b - b->angle, 2 * VX_PI);
+    return isfinite(a->angle) && isfinite(b->angle);
+}
+
+bool rig_adjust_rest(Doc *d, int bone, V2 at, bool tip) {
+    int n = (int)arrlen(d->bones);
+    if (bone < 1 || bone > n || !isfinite(at.x) || !isfinite(at.y)) return false;
+    RigMatrix pose[RIG_MAX_BONES + 1];
+    rig_evaluate(d, 0, pose);
+    RigBone *b = &d->bones[bone - 1];
+    V2 q = mat_ap(mat_inv(pose[b->parent].rest), at);
+    if (!tip) b->origin = q;
+    else {
+        float dx = q.x - b->origin.x, dy = q.y - b->origin.y, length = hypotf(dx, dy);
+        if (!isfinite(length) || length < .01f) return false;
+        float old_length = b->length, angle = atan2f(dy, dx);
+        Mat new_inv = mat_inv(mat_mul(pose[b->parent].rest, rig_bone_matrix(b->origin, angle)));
+        for (int i = bone; i < n; i++) if (d->bones[i].parent == bone) {
+            RigBone *child = &d->bones[i];
+            bool joined = hypotf(child->origin.x - old_length, child->origin.y) < .1f;
+            V2 world = v2(pose[i+1].rest.tx, pose[i+1].rest.ty);
+            child->origin = joined ? v2(length, 0) : mat_ap(new_inv, world);
+            child->angle = remainderf(child->angle + b->angle - angle, 2 * VX_PI);
+        }
+        b->angle = angle;
+        b->length = length;
+    }
+    doc_touch(d);
+    return true;
+}
+
+bool rig_can_reparent(const Doc *d, int bone, int parent) {
+    int n = (int)arrlen(d->bones);
+    if (bone < 1 || bone > n || parent < 0 || parent > n || d->bones[bone - 1].parent == parent) return false;
+    for (int i = 0; i < n; i++) if (arrlen(d->bones[i].keys)) return false;
+    for (int p = parent; p; p = d->bones[p-1].parent) if (p == bone) return false;
+    return true;
+}
+
+int rig_reparent(Doc *d, int bone, int parent) {
+    if (!rig_can_reparent(d, bone, parent)) return 0;
+    int n = (int)arrlen(d->bones), map[RIG_MAX_BONES + 1] = {0};
+    RigMatrix pose[RIG_MAX_BONES + 1];
+    RigBone next[RIG_MAX_BONES];
+    rig_evaluate(d, 0, pose);
+    Mat m = mat_mul(mat_inv(pose[parent].rest), pose[bone].rest);
+    d->bones[bone-1].origin = v2(m.tx, m.ty);
+    d->bones[bone-1].angle = atan2f(m.b, m.a);
+    d->bones[bone-1].parent = parent;
+    // Maintain parent-before-child serialization order and stable sibling ordering.
+    for (int j = 0; j < n; j++) for (int i = 1; i <= n; i++) {
+        RigBone b = d->bones[i-1];
+        if (map[i] || (b.parent && !map[b.parent])) continue;
+        map[i] = j + 1;
+        b.parent = map[b.parent];
+        next[j] = b;
+        break;
+    }
+    memcpy(d->bones, next, n * sizeof(*next));
+    for (int i = 0; i < arrlen(d->scene.layers); i++) {
+        int *binding = &d->scene.layers[i].rig_bone;
+        if (*binding > 0 && *binding <= n) *binding = map[*binding];
+    }
+    doc_touch(d);
+    return map[bone];
+}
+
 bool rig_delete_bone(Doc *d, int bone) {
     if (bone < 1 || bone > arrlen(d->bones)) return false;
     for (int i = 0; i < arrlen(d->bones); i++) if (d->bones[i].parent == bone) return false;
@@ -635,6 +732,43 @@ void doc_insert_key(Doc *d, Layer **ls, int n, int f, bool blank) {
         sort_keys(l);
     }
     doc_touch(d);
+}
+
+const char *doc_symbol_frame_label(Doc *d, int id, int frame) {
+    Timeline *t = doc_symbol_tl(d, id);
+    for (int i = 0; t && i < arrlen(t->layers); i++) {
+        Key *k = doc_key_at(&t->layers[i], frame);
+        if (k && *k->label) return k->label;
+    }
+    return "";
+}
+
+bool doc_can_pick_symbol_frame(Doc *d, Layer *l, int frame, int item, bool auto_key) {
+    if (!l || !doc_drawable(l) || doc_locked(d, l) || doc_hidden(d, l)) return false;
+    Key *k = doc_key_for(l, frame);
+    if (!k || k->d < 0 || (auto_key && frame != k->f && k->tw != TW_NONE)) return false;
+    Drawing *dr = &d->drawings[k->d];
+    if (item < 0 || item >= arrlen(dr->items) || dr->items[item].kind != IT_INSTANCE) return false;
+    Symbol *s = doc_symbol(d, dr->items[item].sym);
+    return s && s->type == SYM_GRAPHIC;
+}
+
+bool doc_pick_symbol_frame(Doc *d, Layer *l, int frame, int item, int variant, bool auto_key) {
+    if (!doc_can_pick_symbol_frame(d, l, frame, item, auto_key)) return false;
+    Key *k = doc_key_for(l, frame);
+    Item *it = &d->drawings[k->d].items[item];
+    if (variant < 1 || variant > doc_symbol_len(d, it->sym)) return false;
+    // Make the held drawing independent; instance and library definition remain separate.
+    if (auto_key && k->f != frame) {
+        Layer *one[] = {l};
+        doc_insert_key(d, one, 1, frame, false);
+        k = doc_key_at(l, frame);
+        it = &d->drawings[k->d].items[item];
+    } else if (it->first == variant && it->loop == LOOP_SINGLE) return false;
+    it->first = variant;
+    it->loop = LOOP_SINGLE;
+    doc_touch(d);
+    return true;
 }
 
 void doc_clear_key(Doc *d, Layer **ls, int n, int f) {

@@ -94,7 +94,7 @@ typedef struct DocTab {
     float view[3]; bool fitted;   // its stage zoom and offset
 } DocTab;
 
-enum { RIG_SELECT, RIG_ADD, RIG_POSE };
+enum { RIG_SELECT, RIG_ADD, RIG_POSE, RIG_IK };
 
 typedef struct {
     Doc *doc;                     // the document shown (the current tab's)
@@ -204,6 +204,9 @@ void app_new(void);
 bool app_modal(void);                      // current modal state, including between render frames
 bool stage_pen_active(void);               // a native painting contact owns the stage
 void stage_init(void);
+void frame_picker_begin(void);
+int frame_picker_lists(DrawList **out, int cap);
+void frame_picker_render(void);
 void stage_ui(Rect r);
 int stage_lists(DrawList **out, int cap);   // draw lists to upload this frame
 void stage_render(void);                    // offscreen passes (after upload)
@@ -255,6 +258,8 @@ void select_shortcuts(void);
 void select_clear(void);
 int select_count(void);
 Item *select_first(void);
+int select_item_index(void);
+void select_item_index_set(int item);
 void select_all(void);
 void select_delete(void);
 bool select_recolor(Color c, int target, bool commit);   // the color panel changed (target 0 fill, 1 stroke)

@@ -5,7 +5,9 @@
 static struct {
     Doc *owner;
     int mode, bone, frame, parent;
-    bool add, drag, translate, changed;
+    bool add, drag, translate, changed, tip;
+    RigIK ik;
+    float scroll, content;
     V2 start, end, pivot;
     Mat inv_parent;
     RigKey initial;
@@ -16,11 +18,14 @@ void rig_cancel(void) { G.add = G.drag = false; }
 static void sync_doc(Doc *d) {
     if (G.owner != d) {
         G.owner = d;
+        G.scroll = G.content = 0;
         app.rig_selected = 0;
         rig_cancel();
     }
     if (app.rig_selected > arrlen(d->bones)) app.rig_selected = 0;
 }
+
+static bool pose_mode(int mode) { return mode == RIG_POSE || mode == RIG_IK; }
 
 static int pick_bone(Doc *d, const RigMatrix *pose, V2 screen) {
     float min = 10.0f;
@@ -52,10 +57,33 @@ void rig_tool(UiResp *re) {
             G.parent = (ui.in.mods & MOD_SHIFT) ? 0 : app.rig_selected;
         } else {
             RigMatrix pose[RIG_MAX_BONES + 1];
-            int frame = G.mode == RIG_POSE ? G.frame : 0;
+            int frame = pose_mode(G.mode) ? G.frame : 0;
             rig_evaluate(d, frame, pose);
-            app.rig_selected = pick_bone(d, pose, ui.press_pos);
-            if (G.mode == RIG_POSE && app.rig_selected && G.frame <= RIG_MAX_KEYS) {
+            int hit = pick_bone(d, pose, ui.press_pos);
+            // At a shared joint the selected bone's handle wins.
+            if (G.mode == RIG_SELECT && app.rig_selected) {
+                int b = app.rig_selected;
+                V2 base = st_screen(mat_ap(pose[b].rest, v2(0, 0)));
+                V2 tip = st_screen(mat_ap(pose[b].rest, v2(d->bones[b-1].length, 0)));
+                if (hypotf(base.x - ui.press_pos.x, base.y - ui.press_pos.y) <= 7 ||
+                    hypotf(tip.x - ui.press_pos.x, tip.y - ui.press_pos.y) <= 7) hit = b;
+            }
+            app.rig_selected = hit;
+            G.changed = false;
+            if (G.mode == RIG_SELECT && hit) {
+                V2 a = mat_ap(pose[hit].rest, v2(0, 0));
+                V2 b = mat_ap(pose[hit].rest, v2(d->bones[hit-1].length, 0));
+                float da = hypotf(a.x - G.start.x, a.y - G.start.y);
+                float db = hypotf(b.x - G.start.x, b.y - G.start.y);
+                G.tip = db < da;
+                G.pivot = G.tip ? b : a;
+                G.bone = hit;
+                G.drag = MIN(da, db) <= 8 * st_unit();
+            } else if (G.mode == RIG_IK && hit && rig_ik_init(d, hit, G.frame, &G.ik)) {
+                G.bone = hit;
+                G.pivot = mat_ap(pose[hit].posed, v2(d->bones[hit-1].length, 0));
+                G.drag = true;
+            } else if (G.mode == RIG_POSE && hit && G.frame <= RIG_MAX_KEYS) {
                 G.bone = app.rig_selected;
                 const RigBone *b = &d->bones[G.bone - 1];
                 G.inv_parent = mat_inv(pose[b->parent].posed);
@@ -78,7 +106,26 @@ void rig_tool(UiResp *re) {
         }
         G.add = false;
     }
-    if (G.drag) {
+    if (G.drag && G.mode != RIG_POSE) {
+        if (travel >= 2.5f * st_unit() || G.changed) {
+            V2 at = v2(G.pivot.x + G.end.x - G.start.x, G.pivot.y + G.end.y - G.start.y);
+            if (G.mode == RIG_IK) {
+                RigKey a, b;
+                if (rig_ik_solve(&G.ik, at, (ui.in.mods & MOD_SHIFT) != 0, &a, &b)) {
+                    if (!G.changed) app_commit();
+                    rig_put_key(d, G.ik.upper, a);
+                    rig_put_key(d, G.ik.lower, b);
+                    d->scene.len = MAX(d->scene.len, G.frame);
+                    G.changed = true;
+                }
+            } else {
+                if (!G.changed) app_commit();
+                rig_adjust_rest(d, G.bone, at, G.tip);
+                G.changed = true;
+            }
+        }
+        if (re->released) G.drag = false;
+    } else if (G.drag) {
         if (travel >= 2.5f * st_unit() || G.changed) {
             RigKey k = G.initial;
             V2 a = mat_ap(G.inv_parent, G.start), b = mat_ap(G.inv_parent, G.end);
@@ -122,7 +169,7 @@ static void draw_bone(V2 a, V2 tip, Color c, bool selected) {
 void rig_overlay(void) {
     Doc *d = app.doc;
     sync_doc(d);
-    int frame = (app.rig_mode == RIG_POSE || app.playing) ? d->scene.frame : 0;
+    int frame = (pose_mode(app.rig_mode) || app.playing) ? d->scene.frame : 0;
     RigMatrix pose[RIG_MAX_BONES + 1];
     rig_evaluate(d, frame, pose);
     for (int i = 1; i <= arrlen(d->bones); i++) {
@@ -137,6 +184,10 @@ void rig_overlay(void) {
         }
         draw_bone(a, z, sel ? hex(0xf4b675) : hex(0x82c9ea), sel);
         if (sel) {
+            if (app.rig_mode == RIG_SELECT) {
+                dl_circle(ui.dl, z, 4.5f, C_BG);
+                dl_circle_border(ui.dl, z, 4.5f, 1.8f, hex(0xf4b675));
+            }
             dl_rrect(ui.dl, rect(a.x + 8, a.y - 23, font_width(F_SMALL, b->name) + 10, 17), 4, col_a(C_BG, 225));
             font_draw(ui.dl, F_SMALL, a.x + 13, a.y - 11, b->name, C_TX);
         }
@@ -157,8 +208,12 @@ static void rig_caption(Rect r, float y, const char *s, Color c) {
 void rig_panel(Rect r) {
     Doc *d = app.doc;
     sync_doc(d);
+    V2 mouse = ui.in.mouse;
+    if (rect_has(r, mouse) && ui_mouse_free() && ui.in.wheel_y) G.scroll -= ui.in.wheel_y * 35;
+    G.scroll = clampf(G.scroll, 0, MAX(0, G.content - r.h));
+    if (!ui.popup && !rect_has(r, mouse)) ui.in.mouse = v2(-1e6f, -1e6f);
     dl_push_clip(ui.dl, r);
-    float x = r.x + 12, y = r.y + 12, w = r.w - 24;
+    float x = r.x + 12, y = r.y + 12 - G.scroll, w = r.w - 24;
     int sel = app.rig_selected, n = (int)arrlen(d->bones), frame = d->scene.frame;
     char desc[100]; snprintf(desc, sizeof(desc), "Character Rig  /  %d bones", n);
     rig_caption(r, y, desc, C_TX); y += 30;
@@ -177,18 +232,49 @@ void rig_panel(Rect r) {
         bool leaf = true;
         for (int i = 0; i < n; i++) if (d->bones[i].parent == sel) leaf = false;
         if (rig_button("rig-parent", "Select parent", x, y, (w - 6) / 2, parent != 0)) app.rig_selected = parent;
-        if (rig_button("rig-delete", "Delete bone", x + (w + 6) / 2, y, (w - 6) / 2, leaf && app.rig_mode != RIG_POSE)) {
+        if (rig_button("rig-delete", "Delete bone", x + (w + 6) / 2, y, (w - 6) / 2, leaf && !pose_mode(app.rig_mode))) {
             app_commit(); rig_delete_bone(d, sel); app.rig_selected = parent;
-            dl_pop_clip(ui.dl); return;
+            dl_pop_clip(ui.dl); ui.in.mouse = mouse; return;
         }
         y += 36;
+        if (!pose_mode(app.rig_mode)) {
+            UiId id = ui_id("rig-reparent");
+            Rect anchor = rect(x, y, w, 26);
+            static int page;
+            bool keyed = false;
+            for (int i = 0; i < n; i++) if (arrlen(d->bones[i].keys)) keyed = true;
+            if (!keyed && rig_button("rig-reparent", "Change parent", x, y, w, true)) {
+                page = 0;
+                ui_open_popup(id, anchor);
+            }
+            if (keyed) rig_caption(r, y, "Reparent before adding pose keys", C_TX3);
+            int chosen = -1;
+            if (!keyed && ui_popup_begin(id, rect(x, y + 29, MAX(w, 200), 264))) {
+                int pages = n / 8 + 1;
+                Rect row = ui_menu_row(28);
+                if (ui_text_button(ui_id("rig-parent-prev"), rect(row.x, row.y, 52, 24), "<", page > 0) && page > 0) page--;
+                if (ui_text_button(ui_id("rig-parent-next"), rect(row.x + row.w - 52, row.y, 52, 24), ">", page + 1 < pages) && page + 1 < pages) page++;
+                for (int i = page * 8; i <= n && i < page * 8 + 8; i++) {
+                    if (i) snprintf(desc, sizeof(desc), "%d / %s", i, d->bones[i-1].name);
+                    else snprintf(desc, sizeof(desc), "No parent (root)");
+                    if (ui_menu_item(desc, NULL, rig_can_reparent(d, sel, i), i == parent)) chosen = i;
+                }
+                ui_popup_end();
+            }
+            if (chosen >= 0) {
+                app_commit();
+                app.rig_selected = rig_reparent(d, sel, chosen);
+                dl_pop_clip(ui.dl); ui.in.mouse = mouse; return;
+            }
+            y += 34;
+        }
     } else {
         rig_caption(r, y, "Add bones: drag from joint to tip.", C_TX2); y += 22;
         rig_caption(r, y, "Shift starts a separate root.", C_TX2); y += 28;
     }
 
     Layer *l = doc_active(d);
-    bool can_bind = l && (doc_drawable(l) || l->type == LT_FOLDER) && !doc_locked(d, l) && app.rig_mode != RIG_POSE;
+    bool can_bind = l && (doc_drawable(l) || l->type == LT_FOLDER) && !doc_locked(d, l) && !pose_mode(app.rig_mode);
     if (l) {
         snprintf(desc, sizeof(desc), "Layer: %.40s", l->name);
         rig_caption(r, y, desc, C_TX); y += 22;
@@ -207,7 +293,7 @@ void rig_panel(Rect r) {
         }
         y += 38;
     }
-    if (bone && app.rig_mode == RIG_POSE) {
+    if (bone && pose_mode(app.rig_mode)) {
         bool has = rig_has_key(bone, frame), can_key = frame <= RIG_MAX_KEYS;
         snprintf(desc, sizeof(desc), "Frame %d  /  %s", frame, has ? "pose key" : "no key");
         rig_caption(r, y, desc, C_TX); y += 26;
@@ -222,5 +308,23 @@ void rig_panel(Rect r) {
             app_commit(); rig_put_key(d, sel, (RigKey){.frame = frame}); d->scene.len = MAX(d->scene.len, frame);
         }
     }
+    if (n && pose_mode(app.rig_mode)) {
+        y += 35;
+        bool can_key_all = frame <= RIG_MAX_KEYS;
+        if (rig_button("rig-key-all", "Key whole pose", x, y, w, can_key_all)) {
+            app_commit();
+            for (int i = 1; i <= n; i++) rig_put_key(d, i, rig_key_at(&d->bones[i-1], frame));
+            d->scene.len = MAX(d->scene.len, frame);
+        }
+        y += 34;
+        if (rig_button("rig-rest-all", "Key whole rest pose", x, y, w, can_key_all)) {
+            app_commit();
+            for (int i = 1; i <= n; i++) rig_put_key(d, i, (RigKey){.frame=frame});
+            d->scene.len = MAX(d->scene.len, frame);
+        }
+        y += 34;
+    }
+    G.content = y - r.y + G.scroll + 12;
     dl_pop_clip(ui.dl);
+    ui.in.mouse = mouse;
 }

@@ -27,6 +27,29 @@ static Drawing *part(Doc *d, const char *name, int bone) {
     return &d->drawings[l->keys[0].d];
 }
 
+// A switch is one normal Graphic symbol. Each labelled key holds one drawing.
+// The stage layer contains normal instances; no special rig-only exposure data.
+static int variants(Doc *d, const char *name) { return doc_add_symbol(d, name, SYM_GRAPHIC); }
+
+static Drawing *variant(Doc *d, int sym, int frame, const char *label) {
+    Timeline *t = doc_symbol_tl(d, sym);
+    Layer *l = &t->layers[0];
+    if (frame > 1) doc_insert_key(d, &l, 1, frame, true);
+    t->len = l->len = MAX(t->len, frame);
+    Key *k = doc_key_at(l, frame);
+    snprintf(k->label, sizeof(k->label), "%s", label);
+    if (k->d < 0) k->d = doc_new_drawing(d);
+    return &d->drawings[k->d];
+}
+
+static void switch_part(Doc *d, const char *name, int bone, int sym, int f1, int f2) {
+    Drawing *dr = part(d, name, bone);
+    arrput(dr->items, ((Item){.kind = IT_INSTANCE, .loop = LOOP_SINGLE, .sym = sym, .first = 1, .m = mat_id(), .alpha = 1}));
+    Layer *l = doc_active(d);
+    doc_pick_symbol_frame(d, l, f1, 0, 2, true);
+    doc_pick_symbol_frame(d, l, f2, 0, 1, true);
+}
+
 static void eye(Drawing *d, float x, float y, Color ink, Color iris) {
     ellipse(d, ink, x, y, 29, 24);
     ellipse(d, hex(0xfffaff), x, y + 3, 25, 19);
@@ -64,31 +87,43 @@ Doc *rig_demo_doc(void) {
     a = part(d, "Sleeve - upper arm", shoulder);
     POLY(a, ink, {439,375},{460,375},{518,422},{527,449},{501,468},{479,449},{432,413});
     POLY(a, shirt, {439,385},{459,383},{512,427},{517,448},{499,459},{485,442},{440,407});
-    a = part(d, "Forearm and waving hand", wrist);
-    POLY(a, ink, {488,451},{486,431},{531,385},{546,358},{545,335},{554,329},{561,349},{567,326},{576,327},{577,347},{586,336},{594,342},{588,363},{582,382},{563,402},{525,461},{507,469});
-    POLY(a, skin, {529,402},{544,380},{553,356},{552,338},{557,352},{568,356},{572,331},{576,354},{586,343},{588,350},{578,377},{556,399},{542,419});
+    a = part(d, "Forearm", wrist);
+    POLY(a, ink, {486,431},{530,385},{563,402},{525,461},{507,469},{488,451});
     POLY(a, shirt, {492,436},{530,396},{551,414},{520,455},{508,461},{496,451});
     POLY(a, white, {527,399},{535,389},{557,408},{550,418});
+    int hands = variants(d, "Hand drawings");
+    a = variant(d, hands, 1, "Open");
+    POLY(a, ink, {531,390},{546,358},{545,335},{554,329},{561,349},{567,326},{576,327},{577,347},{586,336},{594,342},{588,363},{582,382},{557,405});
+    POLY(a, skin, {539,391},{553,356},{552,338},{557,352},{568,356},{572,331},{576,354},{586,343},{588,350},{578,377},{556,399});
+    a = variant(d, hands, 2, "Fist");
+    POLY(a, ink, {531,390},{540,363},{549,353},{559,351},{565,344},{576,345},{583,350},{590,362},{586,379},{557,405});
+    POLY(a, skin, {539,391},{546,366},{552,359},{562,358},{568,351},{575,351},{584,362},{581,377},{556,399});
+    POLY(a, hex(0xe899a2), {551,362},{568,360},{574,367},{563,375},{560,373},{567,367},{555,367});
+    switch_part(d, "Hand - Graphic symbol", wrist, hands, 33, 42);
 
     a = part(d, "Face", head);
     ellipse(a, ink, 360, 245, 108, 108);
     ellipse(a, skin, 360, 245, 102, 102);
     ellipse(a, hex(0xf1a9ad), 291, 281, 17, 7); ellipse(a, hex(0xf1a9ad), 429, 281, 17, 7);
     POLY(a, hex(0xf0a995), {358,272},{352,289},{363,289});
+    int mouths = variants(d, "Mouth drawings");
+    a = variant(d, mouths, 1, "Smile");
     POLY(a, ink, {340,305},{350,310},{367,310},{381,303},{373,315},{354,318},{346,315});
     POLY(a, pink, {351,313},{369,312},{363,316},{355,316});
+    a = variant(d, mouths, 2, "Ah");
+    ellipse(a, ink, 360, 309, 13, 11);
+    ellipse(a, pink, 360, 314, 7, 4);
+    switch_part(d, "Mouth - Graphic symbol", head, mouths, 15, 24);
 
-    a = part(d, "Eyes - open and blink keys", head);
+    int eyes = variants(d, "Eye drawings");
+    a = variant(d, eyes, 1, "Open");
     eye(a, 311, 251, ink, hex(0x8c79c3)); eye(a, 407, 251, ink, hex(0x8c79c3));
     POLY(a, ink, {279,222},{299,215},{321,215},{334,220},{319,220},{299,220});
     POLY(a, ink, {383,220},{399,216},{420,216},{437,223},{420,221},{400,221});
-    Layer *eyes = doc_active(d);
-    int open = eyes->keys[0].d, shut = doc_new_drawing(d);
-    a = &d->drawings[shut];
+    a = variant(d, eyes, 2, "Blink");
     POLY(a, ink, {282,256},{300,250},{316,250},{338,255},{320,255},{302,256},{287,260});
     POLY(a, ink, {383,255},{401,250},{418,250},{436,257},{419,256},{403,255},{389,260});
-    arrput(eyes->keys, ((Key){.f = 19, .d = shut}));
-    arrput(eyes->keys, ((Key){.f = 22, .d = open}));
+    switch_part(d, "Eyes - Graphic symbol", head, eyes, 19, 22);
 
     a = part(d, "Fringe and hair clip", head);
     POLY(a, ink, {246,240},{243,186},{267,145},{313,118},{368,112},{417,124},{458,154},{478,195},{480,249},{457,236},{438,259},{427,216},{399,232},{404,192},{378,217},{382,179},{332,225},{343,195},{295,232},{305,200},{265,241},{258,269});
