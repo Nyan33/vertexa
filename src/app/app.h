@@ -197,6 +197,8 @@ bool app_save(bool save_as);
 void app_new(void);
 
 // views
+bool app_modal(void);                      // current modal state, including between render frames
+bool stage_pen_active(void);               // a native painting contact owns the stage
 void stage_init(void);
 void stage_ui(Rect r);
 int stage_lists(DrawList **out, int cap);   // draw lists to upload this frame

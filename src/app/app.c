@@ -905,7 +905,7 @@ static void toast_overlay(Rect stage) {
 
 static void shortcuts(void) {
     Input *in = &ui.in;
-    if (ui.focus || app.settings || exporter_is_open() || ASK.open) return;
+    if (ui.focus || app_modal() || stage_pen_active()) return;
     if (act(ACT_NEXT_TAB) && arrlen(app.tabs)) app_switch_tab(app.home ? MAX(app.tab, 0) : (app.tab + 1) % (int)arrlen(app.tabs));
     if (act(ACT_PREV_TAB) && arrlen(app.tabs)) app_switch_tab(app.home ? MAX(app.tab, 0) : (app.tab + (int)arrlen(app.tabs) - 1) % (int)arrlen(app.tabs));
     if (act(ACT_IMPORT_IMAGE)) import_dialog(3);
@@ -966,7 +966,7 @@ static double t_save, t_rec;
 void app_autosave_due(void) { t_save = t_rec = 1e9; }   // self-tests: run both timers now
 
 static void autosave_tick(void) {
-    bool busy = ui.in.down[0] || export_busy();
+    bool busy = ui.in.down[0] || stage_pen_active() || export_busy();
     bool save_now = app.autosave_min > 0 && (t_save += ui.dt) >= app.autosave_min * 60.0 && !busy;
     bool rec_now = app.recovery_min > 0 && (t_rec += ui.dt) >= app.recovery_min * 60.0 && !busy;
     if (!save_now && !rec_now) return;
@@ -986,8 +986,10 @@ static void autosave_tick(void) {
 
 /* ── frame ── */
 
+bool app_modal(void) { return app.settings || exporter_is_open() || ASK.open; }
+
 void app_frame(void) {
-    ui.modal = app.settings || exporter_is_open() || ASK.open;   // the base layer gets no mouse while these are open
+    ui.modal = app_modal();   // the base layer gets no mouse while these are open
     tick_playback();
     autosave_tick();
     layout_tick();
