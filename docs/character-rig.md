@@ -19,7 +19,7 @@ editable vector layers. She can wave, tilt her head, blink, change mouths and cl
 5. Play the animation or export the scene as a PNG sequence. While stopped, drawing tools
    show the artwork in setup space so selection and editing remain aligned to the artwork.
 
-Rigged .vxa files require this branch (format 7). Files without bones still save in format 6.
+Bones require .vxa format 7 or later. Files without bones or warp grids still save in format 6.
 Use **Save As** for an experimental copy of an existing project.
 
 ## Design notes
@@ -51,4 +51,17 @@ The sample's eyes blink at frames 19–21, the mouth opens at 15–23, and the h
 - **M → IK Pose:** drag the lower bone of a two-bone chain to place its tip (drag the forearm in the demo; **Shift** flips the elbow). The result keys the two bones in one undo step. This is a pose tool, not a persistent target or foot lock between keyframes.
 - **Key whole pose** snapshots all bones at this frame. **Key whole rest pose** is a quick way to get the rest pose at a new frame.
 
-The format is unchanged from the first rig prototype. This remains a cut-out rig: it rotates/translates bound layers; it does not yet bend vector outlines with weights or run angle-driven corrective drawings.
+The bones use rigid layer binding. Warp (below) adds non-destructive layer deformation, not weighted binding or angle-driven corrective drawings.
+
+## Warp Deformer
+
+Vertexa's Warp is a small editable control grid inspired by [Cubism's Warp Deformer](https://docs.live2d.com/en/cubism-editor-manual/making-and-placement-of-warp-deformer/), not an ArtMesh editor. It bends an entire scene artwork layer, including the contents of a Graphic symbol. The source remains editable and its Frame Picker still works. If the layer is bound to a bone, the grid follows its pose.
+
+1. Choose a visible, unlocked artwork layer. Go to **M → Warp** and click **Fit grid to artwork**, or draw a rectangle over the area on stage.
+2. Scrub to a new frame and drag a grid point. A turquoise key appears on the ruler. The 3×3 controls interpolate smoothly in space and linearly over time. Outside the cage the effect fades away. Hold **Shift** to drag along one axis.
+3. **Key neutral shape** returns the artwork to its original shape at that frame. Remove a key or the whole grid in the panel. Undo restores one drag or panel action at a time.
+4. Playback and scene exports show the warp. Normal drawing tools still work on the underlying art in rest space.
+
+In **Help → Character Rig Demo**, choose the **Loose side lock** layer and scrub frames **18** and **32** with Warp active. The hair bends one way and then the other as its bone rotates.
+
+This initial implementation has one 3×3 grid per drawable scene layer. It does not import Cubism projects, nest grids, or drive deformations from Cubism-style parameters. It composites the warped layer at the current rendering resolution, so zoom out when editing near the viewport edge; art outside the render area is not available as a warp source. Documents with a grid use .vxa format **8**. Without a grid, formats 6/7 are unchanged.

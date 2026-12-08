@@ -5,7 +5,7 @@
 #include <windows.h>
 
 #define VXA_MAGIC 0x32415856u   // "VXA2"
-#define VXA_VERSION 7u   // 7: scene rig; 6: image strokes; 5: key easing and paper colour.
+#define VXA_VERSION 8u   // 8: warp grids; 7: scene rig; 6: image strokes.
 #define VXA_WITHOUT_RIG 6u
 
 typedef struct { u8 *p; size_t n; } Buf;
@@ -53,7 +53,7 @@ static void put_rig(Buf *b, const Doc *d) {
 
 bool doc_save(Doc *d, const char *path) {
     Buf b = {0};
-    put32(&b, VXA_MAGIC); put32(&b, arrlen(d->bones) ? VXA_VERSION : VXA_WITHOUT_RIG);
+    put32(&b, VXA_MAGIC); put32(&b, arrlen(d->warps) ? VXA_VERSION : arrlen(d->bones) ? 7u : VXA_WITHOUT_RIG);
     putstr(&b, d->name, 64);
     put32(&b, (u32)d->w); put32(&b, (u32)d->h); put32(&b, (u32)d->fps);
     put32(&b, d->loop_on); put32(&b, (u32)d->loop_a); put32(&b, (u32)d->loop_b);
@@ -152,7 +152,22 @@ bool doc_save(Doc *d, const char *path) {
     put32(&b, (u32)arrlen(d->bitmaps));
     for (ptrdiff_t i = 0; i < arrlen(d->bitmaps); i++) put32(&b, (u32)d->bitmaps[i]);
     put32(&b, d->bg);   // 5
-    if (arrlen(d->bones)) put_rig(&b, d);
+    if (arrlen(d->bones) || arrlen(d->warps)) put_rig(&b, d);
+    if (arrlen(d->warps)) {
+        put32(&b, (u32)arrlen(d->warps));
+        for (int i = 0; i < arrlen(d->warps); i++) {
+            const Warp *w = &d->warps[i];
+            put32(&b, (u32)w->layer);
+            putf(&b,w->box.x); putf(&b,w->box.y); putf(&b,w->box.w); putf(&b,w->box.h);
+            put32(&b,(u32)arrlen(w->keys));
+            for (int j = 0; j < arrlen(w->keys); j++) {
+                put32(&b,(u32)w->keys[j].frame);
+                for (int p = 0; p < WARP_POINTS; p++) {
+                    putf(&b,w->keys[j].offset[p].x); putf(&b,w->keys[j].offset[p].y);
+                }
+            }
+        }
+    }
     arrfree(bms);
     char tmp[600];
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
@@ -403,6 +418,24 @@ Doc *doc_load(const char *path, char *err, int errcap) {
     }
     if (file_ver >= 5 && !r.bad) d->bg = get32(&r) | 0xff000000u;
     if (file_ver >= 7 && !r.bad) get_rig(&r, d);
+    if (file_ver >= 8 && !r.bad) {
+        u32 count = getcount(&r, 24);
+        if (count > WARP_MAX_LAYERS) r.bad = true;
+        for (u32 i = 0; i < count && !r.bad; i++) {
+            int layer = (int)get32(&r);
+            Rect box; box.x=getf(&r); box.y=getf(&r); box.w=getf(&r); box.h=getf(&r);
+            u32 nk = getcount(&r, 4 + WARP_POINTS*8);
+            Warp *w = warp_add(d, layer, box);
+            if (!w || nk > WARP_MAX_KEYS) { r.bad = true; break; }
+            int prev = 0;
+            for (u32 j = 0; j < nk && !r.bad; j++) {
+                WarpKey k = {.frame=(int)get32(&r)};
+                for (int p = 0; p < WARP_POINTS; p++) { k.offset[p].x=getf(&r); k.offset[p].y=getf(&r); }
+                if (k.frame <= prev || !warp_put_key(d,w,k)) r.bad = true;
+                prev = k.frame;
+            }
+        }
+    }
     free(data);
     // validate references, so a damaged file can't crash the editor
     bool ok = !r.bad && d->w > 0 && d->h > 0 && d->fps > 0 && arrlen(d->scene.layers) > 0;

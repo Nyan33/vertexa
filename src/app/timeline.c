@@ -572,7 +572,14 @@ static void grid(Rect fr, int *rows, int nrows) {
         if (p < f) R(rect(X(p) + 1, ruler.y + M_RULER_H - 3, X(f) - X(p) - 1, 2), C_PREV);
         R(rect(X(f + 1) + 1, ruler.y + M_RULER_H - 3, X(f + 1 + d->onion_next) - X(f + 1) - 1, 2), C_NEXT);
     }
-    if (app.tool == 'M' && !d->nedit && app.rig_selected > 0 && app.rig_selected <= arrlen(d->bones)) {
+    if (app.tool == 'M' && !d->nedit && app.rig_mode == RIG_WARP) {
+        const Warp *w = warp_find(d,d->scene.active);
+        for (int i=0;w && i<arrlen(w->keys);i++) {
+            int k=w->keys[i].frame;
+            if (k < f_first || k > f_last) continue;
+            RR(MID(k)-3,ruler.y+7,6,6,1,hex(0x71ddc7));
+        }
+    } else if (app.tool == 'M' && !d->nedit && app.rig_selected > 0 && app.rig_selected <= arrlen(d->bones)) {
         const RigBone *bone = &d->bones[app.rig_selected - 1];
         for (int i = 0; i < arrlen(bone->keys); i++) {
             int k = bone->keys[i].frame;

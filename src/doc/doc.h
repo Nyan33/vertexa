@@ -133,6 +133,10 @@ typedef struct { int frame; float angle; V2 offset; } RigKey;
 typedef struct { char name[48]; int parent; V2 origin; float angle, length; RigKey *keys; } RigBone;
 typedef struct { Mat rest, posed, delta; } RigMatrix;
 typedef struct { int upper, lower; RigKey a, b; V2 joint; Mat space; float rest_a, rest_b, length, bend; } RigIK;
+enum { WARP_SIDE = 3, WARP_POINTS = 9, WARP_MAX_LAYERS = 128, WARP_MAX_KEYS = 4096 };
+typedef struct { int frame; V2 offset[WARP_POINTS]; } WarpKey;
+typedef struct { int layer; Rect box; WarpKey *keys; } Warp;
+
 typedef struct Doc {
     char name[64];
     char path[512];
@@ -141,6 +145,7 @@ typedef struct Doc {
     bool onion_on; int onion_prev, onion_next;
     Timeline scene;
     RigBone *bones;
+    Warp *warps;
     Symbol *symbols;
     int edit[8], nedit;   // symbols being edited in place (empty = the scene)
     Mat edit_m[8];        // where each edited symbol sits in its parent's space
@@ -158,6 +163,17 @@ bool rig_ik_solve(const RigIK *ik, V2 target, bool flip, RigKey *a, RigKey *b);
 bool rig_adjust_rest(Doc *d, int bone, V2 at, bool tip);
 bool rig_can_reparent(const Doc *d, int bone, int parent);
 int rig_reparent(Doc *d, int bone, int parent); // remaps scene binding IDs; returns new selection
+
+Warp *warp_find(const Doc *d, int layer);
+Warp *warp_add(Doc *d, int layer, Rect box);
+bool warp_delete(Doc *d, int layer);
+bool warp_has_key(const Warp *w, int frame);
+bool warp_put_key(Doc *d, Warp *w, WarpKey k);
+bool warp_delete_key(Doc *d, Warp *w, int frame);
+WarpKey warp_at(const Warp *w, int frame);
+V2 warp_node(const Warp *w, int i);
+V2 warp_point(const Warp *w, const WarpKey *k, V2 p);
+float warp_max_offset(const WarpKey *k);
 
 Doc *doc_new(void);
 void doc_free(Doc *d);

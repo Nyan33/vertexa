@@ -269,6 +269,8 @@ void doc_free(Doc *d) {
     arrfree(d->bitmaps);
     for (ptrdiff_t i = 0; i < arrlen(d->bones); i++) arrfree(d->bones[i].keys);
     arrfree(d->bones);
+    for (int i = 0; i < arrlen(d->warps); i++) arrfree(d->warps[i].keys);
+    arrfree(d->warps);
     arrfree(d->xp.clips);
     free(d);
 }
@@ -285,6 +287,14 @@ Doc *doc_clone(const Doc *src) {
             memcpy(arraddnptr(b.keys, arrlen(src->bones[i].keys)), src->bones[i].keys,
                    sizeof(RigKey) * arrlen(src->bones[i].keys));
         arrput(d->bones, b);
+    }
+    d->warps = NULL;
+    for (int i = 0; i < arrlen(src->warps); i++) {
+        Warp w = src->warps[i]; w.keys = NULL;
+        if (arrlen(src->warps[i].keys))
+            memcpy(arraddnptr(w.keys, arrlen(src->warps[i].keys)), src->warps[i].keys,
+                   sizeof(WarpKey) * arrlen(src->warps[i].keys));
+        arrput(d->warps, w);
     }
     d->symbols = NULL;
     for (ptrdiff_t i = 0; i < arrlen(src->symbols); i++) {
@@ -306,6 +316,108 @@ Doc *doc_clone(const Doc *src) {
 }
 
 void doc_touch(Doc *d) { d->version++; }
+
+/* A deformer belongs to a stable scene layer ID, independently of bones and drawings. */
+Warp *warp_find(const Doc *d, int layer) {
+    for (int i = 0; i < arrlen(d->warps); i++) if (d->warps[i].layer == layer) return &d->warps[i];
+    return NULL;
+}
+Warp *warp_add(Doc *d, int layer, Rect box) {
+    if (warp_find(d, layer) || arrlen(d->warps) >= WARP_MAX_LAYERS ||
+        !isfinite(box.x) || !isfinite(box.y) || !isfinite(box.w) || !isfinite(box.h) ||
+        fabsf(box.x) > 1e6f || fabsf(box.y) > 1e6f || box.w < 1 || box.h < 1 || box.w > 1e6f || box.h > 1e6f) return NULL;
+    const Layer *l = NULL;
+    for (int i = 0; i < arrlen(d->scene.layers); i++) if (d->scene.layers[i].id == layer) l = &d->scene.layers[i];
+    if (!l || !doc_drawable(l)) return NULL;
+    arrput(d->warps, ((Warp){.layer=layer,.box=box}));
+    doc_touch(d);
+    return &d->warps[arrlen(d->warps)-1];
+}
+bool warp_delete(Doc *d, int layer) {
+    Warp *w = warp_find(d, layer);
+    if (!w) return false;
+    arrfree(w->keys);
+    arrdel(d->warps, w - d->warps);
+    doc_touch(d);
+    return true;
+}
+static int warp_lower(const Warp *w, int frame) {
+    int a = 0, b = (int)arrlen(w->keys);
+    while (a < b) {
+        int i = a + (b - a) / 2;
+        if (w->keys[i].frame < frame) a = i + 1; else b = i;
+    }
+    return a;
+}
+bool warp_has_key(const Warp *w, int frame) {
+    int i = warp_lower(w, frame);
+    return i < arrlen(w->keys) && w->keys[i].frame == frame;
+}
+bool warp_put_key(Doc *d, Warp *w, WarpKey k) {
+    if (!w || k.frame < 1 || k.frame > RIG_MAX_KEYS) return false;
+    for (int i = 0; i < WARP_POINTS; i++)
+        if (!isfinite(k.offset[i].x) || !isfinite(k.offset[i].y) ||
+            fabsf(k.offset[i].x) > 1e6f || fabsf(k.offset[i].y) > 1e6f) return false;
+    int i = warp_lower(w, k.frame);
+    if (i < arrlen(w->keys) && w->keys[i].frame == k.frame) w->keys[i] = k;
+    else if (arrlen(w->keys) < WARP_MAX_KEYS) arrins(w->keys, i, k);
+    else return false;
+    doc_touch(d);
+    return true;
+}
+bool warp_delete_key(Doc *d, Warp *w, int frame) {
+    if (!w || !warp_has_key(w, frame)) return false;
+    arrdel(w->keys, warp_lower(w, frame));
+    doc_touch(d);
+    return true;
+}
+WarpKey warp_at(const Warp *w, int frame) {
+    WarpKey a = {.frame=1};
+    if (!w || frame < 1) return a;
+    int i = warp_lower(w, frame);
+    if (i < arrlen(w->keys) && w->keys[i].frame == frame) return w->keys[i];
+    if (i) a = w->keys[i - 1];
+    if (i < arrlen(w->keys) && frame > a.frame) {
+        const WarpKey *b = &w->keys[i];
+        float f = (frame - a.frame) / (float)(b->frame - a.frame);
+        for (int p = 0; p < WARP_POINTS; p++)
+            a.offset[p] = v2(lerpf(a.offset[p].x, b->offset[p].x, f), lerpf(a.offset[p].y, b->offset[p].y, f));
+    }
+    a.frame = frame;
+    return a;
+}
+V2 warp_node(const Warp *w, int i) {
+    return v2(w->box.x + w->box.w * (i % WARP_SIDE) * .5f,
+              w->box.y + w->box.h * (i / WARP_SIDE) * .5f);
+}
+// Interpolating Hermite spline through three nodes, with continuous first
+// derivatives at the center. Linear extrapolated endpoint tangents.
+static float warp_spline(float a, float b, float c, float t) {
+    float x = t * 2, mid = (c-a)*.5f;
+    if (x > 1) return b + (x-1)*(mid + (x-1)*(c-b-mid)*(3-x));
+    // p0=a, p1=b, tangent0=(b-a), tangent1=mid
+    return a + x*((b-a) + x*(x-1)*(mid-(b-a)));
+}
+V2 warp_point(const Warp *w, const WarpKey *k, V2 p) {
+    float u = (p.x-w->box.x)/w->box.w, v = (p.y-w->box.y)/w->box.h;
+    float x = clampf(u,0,1), y = clampf(v,0,1);
+    float t = clampf(1-2*MAX(fabsf(u-x),fabsf(v-y)),0,1);
+    if (t <= 0) return p;
+    t = t*t*(3-2*t);
+    float dx[3],dy[3];
+    for (int j = 0; j < WARP_SIDE; j++) {
+        const V2 *r = &k->offset[j * WARP_SIDE];
+        dx[j] = warp_spline(r[0].x,r[1].x,r[2].x,x);
+        dy[j] = warp_spline(r[0].y,r[1].y,r[2].y,x);
+    }
+    return v2(p.x + t*warp_spline(dx[0],dx[1],dx[2],y), p.y + t*warp_spline(dy[0],dy[1],dy[2],y));
+}
+float warp_max_offset(const WarpKey *k) {
+    float n = 0;
+    for (int i = 0; i < WARP_POINTS; i++) n = MAX(n, hypotf(k->offset[i].x,k->offset[i].y));
+    // Tensor cubic interpolation has a small overshoot; bound both axes conservatively.
+    return n * 1.5f;
+}
 
 /* Rig transforms are in parent coordinates. An attached drawing keeps its rest-space coordinates. */
 static Mat rig_bone_matrix(V2 origin, float angle) {
@@ -681,6 +793,7 @@ void doc_delete_layer(Doc *d, int id) {
     for (ptrdiff_t c = 0; c < arrlen(t->layers); c++) if (t->layers[c].parent == id) t->layers[c].parent = parent;
     for (ptrdiff_t k = 0; k < arrlen(l->keys); k++) if (l->keys[k].d >= 0) d->drawings[l->keys[k].d].used = false;
     arrfree(l->keys);
+    if (t == &d->scene) warp_delete(d, id);
     arrdel(t->layers, i);
     t->active = t->layers[MIN(i, (int)arrlen(t->layers) - 1)].id;
     doc_touch(d);

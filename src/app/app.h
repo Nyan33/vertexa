@@ -94,7 +94,7 @@ typedef struct DocTab {
     float view[3]; bool fitted;   // its stage zoom and offset
 } DocTab;
 
-enum { RIG_SELECT, RIG_ADD, RIG_POSE, RIG_IK };
+enum { RIG_SELECT, RIG_ADD, RIG_POSE, RIG_IK, RIG_WARP };
 
 typedef struct {
     Doc *doc;                     // the document shown (the current tab's)

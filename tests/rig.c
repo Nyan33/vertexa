@@ -132,10 +132,49 @@ static void switches(void) {
     doc_free(d); hist_clear();
 }
 
+static void warp_regression(void) {
+    Doc *d=doc_new();
+    Layer *l=doc_add_layer(d,LT_VECTOR,"Warp test");
+    const int id=l->id;
+    assert(!warp_add(d,id,rect(0,0,0,10)));
+    Warp *w=warp_add(d,id,rect(10,20,100,80));
+    assert(w && !warp_add(d,id,w->box));
+    WarpKey k={.frame=11};
+    for (int i=0;i<WARP_POINTS;i++) k.offset[i]=v2(i*.75f,-i*.25f);
+    assert(warp_put_key(d,w,k) && warp_has_key(w,11));
+    WarpKey mid=warp_at(w,6);
+    for (int i=0;i<WARP_POINTS;i++) {
+        V2 p=warp_node(w,i), q=warp_point(w,&k,p), h=warp_point(w,&mid,p);
+        near(q.x,p.x+k.offset[i].x); near(q.y,p.y+k.offset[i].y);
+        near(h.x,p.x+k.offset[i].x*.5f); near(h.y,p.y+k.offset[i].y*.5f);
+    }
+    V2 p=warp_point(w,&k,v2(200,45));
+    near(p.x,200); near(p.y,45);  // outside feather returns original art
+    WarpKey invalid=k;
+    invalid.offset[4].x=NAN;
+    assert(!warp_put_key(d,w,invalid));
+    hist_commit(d);
+    assert(warp_delete_key(d,w,11) && !warp_has_key(w,11));
+    d=hist_undo(d);
+    assert(warp_has_key(warp_find(d,id),11));  // deep copy, not shared keys
+    assert(doc_save(d,"warp-only-test.vxa"));
+    char err[100];
+    Doc *open=doc_load("warp-only-test.vxa",err,sizeof(err));
+    assert(open && !arrlen(open->bones));
+    w=warp_find(open,id);
+    assert(w && warp_has_key(w,11));
+    WarpKey a=warp_at(w,6);
+    near(a.offset[8].x,mid.offset[8].x);
+    doc_delete_layer(open,id);
+    assert(!warp_find(open,id)); // cannot orphan a deformer after deletion
+    doc_free(open); doc_free(d); hist_clear(); remove("warp-only-test.vxa");
+}
+
 int main(int argc, char **argv) {
     fk();
     ik_and_setup();
     switches();
+    warp_regression();
     Doc *d = rig_demo_doc();
     assert(arrlen(d->bones) == 5 && arrlen(d->scene.layers) > 6);
     RigMatrix pose[RIG_MAX_BONES+1], copy[RIG_MAX_BONES+1];
@@ -146,10 +185,23 @@ int main(int argc, char **argv) {
     Doc *loaded = doc_load(path, err, sizeof(err));
     assert(loaded && arrlen(loaded->bones) == 5 && loaded->scene.len == 48);
     verify_demo_symbols(loaded);
+    Warp *warp=warp_find(loaded,doc_active(loaded)->id);
+    assert(warp && warp_has_key(warp,18));
+    near(warp_at(warp,18).offset[8].x,23);
     rig_evaluate(loaded, 18, copy);
     for (int i = 0; i <= 5; i++) assert(mat_eq(copy[i].delta, pose[i].delta));
     for (int i = 0; i < arrlen(d->scene.layers); i++) assert(d->scene.layers[i].rig_bone == loaded->scene.layers[i].rig_bone);
     assert(rig_layer_bone(&loaded->scene, doc_active(loaded), 5) > 0);
+    assert(warp_delete(loaded,warp->layer));
+    assert(doc_save(loaded,"bone-only-test.vxa"));
+    FILE *old = fopen("bone-only-test.vxa","rb");
+    u32 old_hdr[2];
+    assert(old && fread(old_hdr,sizeof(*old_hdr),2,old)==2 && old_hdr[1]==7);
+    fclose(old);
+    Doc *legacy = doc_load("bone-only-test.vxa",err,sizeof(err));
+    assert(legacy && arrlen(legacy->bones)==5 && !arrlen(legacy->warps));
+    doc_free(legacy);
+    remove("bone-only-test.vxa");
     doc_free(d); doc_free(loaded);
     if (argc == 1) remove(path);
 
@@ -159,6 +211,6 @@ int main(int argc, char **argv) {
     u32 hdr[2];
     assert(f && fread(hdr, sizeof(*hdr), 2, f) == 2 && hdr[1] == 6);
     fclose(f); remove("plain-rig-test.vxa"); doc_free(d);
-    puts("PASS: FK/IK, rest edits, safe reparent, Graphic switches, undo, save/reopen and format compatibility");
+    puts("PASS: FK/IK, rest edits, safe reparent, Graphic switches, warp curves, Undo, save/reopen and format compatibility");
     return 0;
 }

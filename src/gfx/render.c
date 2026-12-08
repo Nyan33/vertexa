@@ -27,6 +27,7 @@ static const char *HLSL_PS =
     "  float a = 1.0;\n"
     "  if (kind == 1) { a = pow(abs(tex.Sample(smp, i.uv).r), i.k.y); }\n"
     "  else if (kind == 2) { return tex.Sample(smp, i.uv) * c; }\n"
+    "  else if (kind == 14) { float4 t = tex.Sample(smp, i.uv); return (any(i.uv < 0.0) || any(i.uv > 1.0)) ? float4(0,0,0,0) : t * c; }\n"
     "  else if (kind == 10) {\n"
     "    float t = i.p.x > 0.5 ? length(i.uv) : (i.uv.x + 1.0) * 0.5;\n"
     "    if (i.p.y > 1.5) t = frac(t); else if (i.p.y > 0.5) t = 1.0 - abs(frac(t * 0.5) * 2.0 - 1.0);\n"

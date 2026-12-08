@@ -141,12 +141,13 @@ void context_bar(Rect r) {
     case 'A': c_hint("Click a stroke to show its points, drag a point to reshape the stroke"); break;
     case 'I': c_hint("Click the stage to pick a color into the current swatch (fill or stroke)"); break;
     case 'M': {
-        static const char *modes[] = {"Setup", "Add bones", "Pose", "IK Pose"};
-        app.rig_mode = ui_segmented(ui_id("rig-mode"), rect(cx_, bar_.y + 8, 290, 28), modes, 4, app.rig_mode);
-        cx_ += 304;
+        static const char *modes[] = {"Setup", "Add bones", "Pose", "IK Pose", "Warp"};
+        app.rig_mode = ui_segmented(ui_id("rig-mode"), rect(cx_, bar_.y + 8, 335, 28), modes, 5, app.rig_mode);
+        cx_ += 349;
         c_hint(app.rig_mode == RIG_ADD ? "Drag a bone. Shift adds a root." :
                app.rig_mode == RIG_POSE ? "Drag to rotate. Alt: translate. Shift: snap." :
                app.rig_mode == RIG_IK ? "Drag a child bone to place its tip. Shift flips the bend." :
+               app.rig_mode == RIG_WARP ? "Select an art layer, then drag a grid point to key the warp." :
                "Drag a joint or tip to edit rest pose; bind layers in the Rig panel.");
         break;
     }

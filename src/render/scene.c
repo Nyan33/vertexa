@@ -110,6 +110,46 @@ void frame_pop(Frame *F, u8 blend, float opacity) {
     }
     dl_set_pipe(dl, PIPE_NORMAL);
 }
+// Source pixels are the temporary isolated layer (including strokes, variant
+// instances and filters). The warp mesh keeps shared vertices across triangles.
+enum { WARP_STEPS = 32, WARP_AXIS = WARP_STEPS + 3 };
+static int warp_axis(float *axis, float lo, float hi, float at, float size) {
+    int n = 0;
+    axis[n++] = lo;
+    for (int i = 0; i <= WARP_STEPS; i++) {
+        float a = at + size * (-.5f + 2.0f*i/WARP_STEPS);
+        if (a > lo && a < hi) axis[n++] = a;
+    }
+    axis[n++] = hi;
+    return n;
+}
+static void frame_warp_pop(Frame *F, Mat m, const Warp *w, const WarpKey *key) {
+    int level = F->level;
+    F->segs[F->last_at[level]]->resolve = true;
+    DrawList *dl = &seg_new(F, SEG_DRAW, level-1, false)->dl;
+    F->level--;
+    Mat inv = mat_inv(m);
+    float width = (float)F->w, height = (float)F->h;
+    V2 c[4] = {mat_ap(inv,v2(0,0)),mat_ap(inv,v2(width,0)),mat_ap(inv,v2(width,height)),mat_ap(inv,v2(0,height))};
+    V2 lo=c[0], hi=c[0];
+    for (int i = 1; i < 4; i++) {
+        lo.x=MIN(lo.x,c[i].x); lo.y=MIN(lo.y,c[i].y);
+        hi.x=MAX(hi.x,c[i].x); hi.y=MAX(hi.y,c[i].y);
+    }
+    float xs[WARP_AXIS], ys[WARP_AXIS];
+    int nx=warp_axis(xs,lo.x,hi.x,w->box.x,w->box.w), ny=warp_axis(ys,lo.y,hi.y,w->box.y,w->box.h);
+    u32 v[WARP_AXIS][WARP_AXIS];
+    dl_set_tex(dl, level_tex(F,level));
+    for (int y=0;y<ny;y++) for (int x=0;x<nx;x++) {
+        V2 p=v2(xs[x],ys[y]), src=mat_ap(m,p), dst=mat_ap(m,warp_point(w,key,p));
+        v[y][x]=dl_vtx_uv(dl,dst.x,dst.y,src.x/width,src.y/height,0xffffffff,K_WARP_IMAGE);
+    }
+    for (int y=0;y+1<ny;y++) for (int x=0;x+1<nx;x++) {
+        dl_idx(dl,v[y][x],v[y][x+1],v[y+1][x+1]);
+        dl_idx(dl,v[y][x],v[y+1][x+1],v[y+1][x]);
+    }
+    dl_set_tex(dl,F->tex);
+}
 /* ── filters ── */
 
 // Flash blurs with a box run `quality` times; a Gaussian with the same spread looks the same
@@ -699,7 +739,7 @@ static bool has_erase(Drawing *dr) {
     return false;
 }
 
-static void render_layer(Frame *F, Doc *d, Layer *l, int frame, Mat m, float alpha, Color tint, int depth) {
+static void render_layer(Frame *F, Doc *d, Layer *l, int frame, Mat m, float alpha, Color tint, int depth, bool scene_layer) {
     int ki = doc_key_index_for(l, frame);
     if (ki < 0 || frame > l->len) return;
     Key *k = &l->keys[ki];
@@ -713,6 +753,9 @@ static void render_layer(Frame *F, Doc *d, Layer *l, int frame, Mat m, float alp
     float op = l->opacity * (l->transparent && !R_export ? (l->see_pct ? l->see_pct : 50) / 100.0f : 1);
     bool iso = !tint && (op < 0.999f || l->blend != BLEND_NORMAL || has_erase(dr)) && frame_push(F);
     float a = iso ? 1 : alpha * op;
+    const Warp *w = scene_layer && (!F->rig_rest || R_export) ? warp_find(d,l->id) : NULL;
+    WarpKey warp = warp_at(w, frame);
+    bool warped = w && warp_max_offset(&warp) > .001f && frame_push(F);
     bool done = false;
     if (k->tw == TW_CLASSIC && next && frame > k->f) {
         const Item *ia = single_instance(dr), *ib = single_instance(ndr);
@@ -745,6 +788,7 @@ static void render_layer(Frame *F, Doc *d, Layer *l, int frame, Mat m, float alp
         }
     } else if (k->tw == TW_SHAPE && next && frame > k->f) done = shape_tween(F, d, dr, ndr, t01, m, a, tint);
     if (!done) render_items(F, d, dr, off, m, a, tint, depth);
+    if (warped) frame_warp_pop(F, m, w, &warp);
     if (iso) frame_pop(F, l->blend, alpha * op);
 }
 
@@ -765,11 +809,11 @@ static void render_masked(Frame *F, Doc *d, Timeline *t, Layer *mask, int frame,
     bool group = !tint && frame_push(F);
     for (ptrdiff_t li = arrlen(t->layers) - 1; li >= 0; li--) {
         Layer *l = &t->layers[li];
-        if (l->parent == mask->id && l->type != LT_MASK && !layer_skipped(t, l)) render_layer(F, d, l, frame, layer_rig_matrix(t, l, m, rig, bones), alpha, tint, depth);
+        if (l->parent == mask->id && l->type != LT_MASK && !layer_skipped(t, l)) render_layer(F, d, l, frame, layer_rig_matrix(t, l, m, rig, bones), alpha, tint, depth, t == &d->scene);
     }
     if (!group) return;
     if (frame_push(F)) {
-        render_layer(F, d, mask, frame, layer_rig_matrix(t, mask, m, rig, bones), 1, hex(0xffffff), depth);   // coverage only: every shape opaque white
+        render_layer(F, d, mask, frame, layer_rig_matrix(t, mask, m, rig, bones), 1, hex(0xffffff), depth, t == &d->scene);   // coverage only: every shape opaque white
         frame_pop(F, BLEND_ALPHA, 1);
     }
     frame_pop(F, BLEND_NORMAL, 1);
@@ -787,7 +831,7 @@ void render_timeline(Frame *F, Doc *d, Timeline *t, int frame, Mat m, float alph
         if (p && p->type == LT_MASK && !p->hidden && !layer_skipped(t, p)) continue;   // drawn with its mask
         if (l->type == LT_MASK && !l->hidden) { if (!layer_skipped(t, l)) render_masked(F, d, t, l, frame, m, alpha, tint, depth, rig, bones); continue; }
         if (layer_skipped(t, l) || l->type == LT_MASK) continue;
-        render_layer(F, d, l, frame, layer_rig_matrix(t, l, m, rig, bones), alpha, tint, depth);
+        render_layer(F, d, l, frame, layer_rig_matrix(t, l, m, rig, bones), alpha, tint, depth, t == &d->scene);
     }
 }
 

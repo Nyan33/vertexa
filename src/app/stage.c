@@ -585,7 +585,7 @@ int stage_lists(DrawList **out, int cap) {
     key.version = d->version; key.frame = t->frame; key.sframe = d->scene.frame; key.nedit = d->nedit;
     key.onion = d->onion_on; key.op = d->onion_prev; key.on = d->onion_next;
     key.active = (u32)t->active; key.drawing = S.drawing; key.playing = app.playing; key.cam_view = S.cam_view;
-    key.rig_rest = !app.playing && (app.tool != 'M' || (app.rig_mode != RIG_POSE && app.rig_mode != RIG_IK));
+    key.rig_rest = !app.playing && (app.tool != 'M' || (app.rig_mode != RIG_POSE && app.rig_mode != RIG_IK && app.rig_mode != RIG_WARP));
     key.live_n = S.drawing ? (u32)arrlen(S.b.pts) : 0; key.force = S.force; key.sel = select_signature();
     if (S.valid && !S.drawing && !preview && memcmp(&key, &S.last, sizeof(key)) == 0) { S.F.nsegs = 0; return 0; }
     S.last = key; S.valid = true;

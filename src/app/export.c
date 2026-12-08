@@ -154,7 +154,7 @@ bool export_clip_bounds(Doc *d, const ClipSrc *cs, int n, float b[4]) {
     for (int i = 0; i < n; i++) {
         Timeline *t = clip_tl(d, &cs[i]);
         if (!t) continue;
-        if (t == &d->scene && arrlen(d->bones)) {
+        if (t == &d->scene && (arrlen(d->bones) || arrlen(d->warps))) {
             for (int f = cs[i].f0; f <= cs[i].f1; f++) {
                 RigMatrix pose[RIG_MAX_BONES + 1];
                 rig_evaluate(d, f, pose);
@@ -164,7 +164,14 @@ bool export_clip_bounds(Doc *d, const ClipSrc *cs, int n, float b[4]) {
                     Key *k = doc_key_for(l, f);
                     if (!k || k->d < 0 || f > l->len) continue;
                     int bone = rig_layer_bone(t, l, (int)arrlen(d->bones));
-                    any |= drawing_bounds(d, &d->drawings[k->d], f - k->f, pose[bone].delta, b, 0);
+                    float box[] = {1e30f, 1e30f, -1e30f, -1e30f};
+                    if (drawing_bounds(d, &d->drawings[k->d], f - k->f, pose[bone].delta, box, 0)) {
+                        WarpKey warp = warp_at(warp_find(d,l->id),f);
+                        float pad = warp_max_offset(&warp);
+                        b[0]=MIN(b[0],box[0]-pad); b[1]=MIN(b[1],box[1]-pad);
+                        b[2]=MAX(b[2],box[2]+pad); b[3]=MAX(b[3],box[3]+pad);
+                        any = true;
+                    }
                 }
             }
             continue;

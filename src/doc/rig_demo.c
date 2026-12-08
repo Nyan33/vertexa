@@ -137,6 +137,18 @@ Doc *rig_demo_doc(void) {
     POLY(a, hair, {461,201},{470,201},{481,227},{494,277},{518,320},{542,332},{534,356},{516,368},{507,361},{518,347},{495,320},{482,283},{458,255});
     POLY(a, light, {481,261},{495,296},{516,327},{532,337},{519,336},{500,320},{488,294});
 
+    // Two poses for a soft lock of hair: bone motion sets the root, the
+    // cage bends the silhouette and highlights together at the free end.
+    Warp *hair_warp = warp_add(d, d->scene.active, rect(446,190,108,193));
+    WarpKey wind = {.frame=18};
+    wind.offset[3]=v2(5,-2); wind.offset[4]=v2(8,-5); wind.offset[5]=v2(9,-7);
+    wind.offset[6]=v2(6,-2); wind.offset[7]=v2(17,-8); wind.offset[8]=v2(23,-15);
+    warp_put_key(d,hair_warp,wind);
+    wind.frame=32;
+    for (int i=0;i<WARP_POINTS;i++) wind.offset[i]=v2(-wind.offset[i].x*.60f,-wind.offset[i].y*.30f);
+    warp_put_key(d,hair_warp,wind);
+    warp_put_key(d,hair_warp,(WarpKey){.frame=48});
+
     rig_put_key(d, body, (RigKey){.frame=24,.angle=-0.05f,.offset={4,0}});
     rig_put_key(d, head, (RigKey){.frame=24,.angle=0.15f});
     rig_put_key(d, lock, (RigKey){.frame=20,.angle=-0.13f});
