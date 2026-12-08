@@ -904,6 +904,8 @@ static Timeline xfl_timeline(Ctx *c, XNode *tlnode) {
         int end = 0;
         for (int k = 0; frames && k < xml_nkids(frames); k++) {
             XNode *f = xml_kid(frames, k);
+            const char *sound = xml_attr(f, "soundName");
+            if (sound && *sound) warn(c, "Audio was not imported");
             int start = (int)xnum(f, "index", 0), dur = MAX(1, (int)xnum(f, "duration", 1));
             if (start < end) continue;
             if (start > end && type != LT_FOLDER) { Key blank = {.f = end + 1, .d = -1}; arrput(l.keys, blank); }
@@ -962,6 +964,13 @@ static Doc *import_xfl_src(Src *src, char *err, int cap) {
     d->w = (int)xnum(root, "width", 550); d->h = (int)xnum(root, "height", 400); d->fps = MAX(1, (int)roundf(xnum(root, "frameRate", 24)));
     d->bg = xcolor(root, "backgroundColor", "__none", hex(0xffffff));
     d->next_id = 1; d->loop_a = 1; d->loop_b = 24; d->onion_prev = 2; d->onion_next = 1;
+    XNode *media = xml_child(root, "media");
+    for (int i = 0; media && i < xml_nkids(media); i++) {
+        if (!strcmp(xml_name(xml_kid(media, i)), "DOMSoundItem")) {
+            warn(&c, "Audio was not imported");
+            break;
+        }
+    }
     // library: register every symbol first, instances refer to them by name
     XNode *syms = xml_child(root, "symbols");
     XNode **items = NULL;
@@ -986,7 +995,6 @@ static Doc *import_xfl_src(Src *src, char *err, int cap) {
         arrput(c.names, nm);
         arrput(items, it);
     }
-    XNode *media = xml_child(root, "media");
     for (int i = 0; media && i < xml_nkids(media); i++) {
         XNode *m = xml_kid(media, i);
         if (strcmp(xml_name(m), "DOMBitmapItem")) continue;
@@ -1056,8 +1064,9 @@ Doc *import_xfl(const char *path, char *err, int cap) {
         Src s = {0};
         snprintf(s.dir, sizeof(s.dir), "%s", path);
         char *sl = strrchr(s.dir, '\\'), *sl2 = strrchr(s.dir, '/');
-        if (sl2 > sl) sl = sl2;
+        if (sl2 && (!sl || sl2 > sl)) sl = sl2;
         if (sl) *sl = 0;
+        else snprintf(s.dir, sizeof(s.dir), ".");
         d = import_xfl_src(&s, warnmsg, sizeof(warnmsg));
     } else snprintf(warnmsg, sizeof(warnmsg), "This isn't a Flash or Animate document");
     free(data);

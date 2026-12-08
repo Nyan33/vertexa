@@ -540,7 +540,7 @@ bool app_open_path(const char *path) {
         app_set_doc(d);
         recent_add(path);
         app.saved_version = d->version - 1;   // imported, not saved yet
-        if (err[0]) app_toast("Imported %s. %s", base_name(path), err);
+        if (err[0]) app_toast("Partial Flash import: %s", err);
         else app_toast("Imported %s", base_name(path));
         return true;
     }

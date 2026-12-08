@@ -3,10 +3,10 @@ name: Build
 # Every push to main builds Vertexa for Windows and publishes it as the next version: Alpha 1, Alpha 2, ...
 # (tag alpha-N, N one past the highest existing one, so no tag is ever moved or overwritten). The release
 # notes are the messages of the commits since the previous version; Alpha 1 carries CHANGELOG.md (what changed since the old Qt Vertexa) and is
-# updated whenever the changelog changes. Pull requests only build.
+# updated whenever the changelog changes. Develop and pull requests only build.
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
   workflow_dispatch:
 
@@ -44,7 +44,7 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVX_INPUT_TESTS=ON
           cmake --build build
 
-      - name: Native pen input regression
+      - name: Editor regression tests
         run: ctest --test-dir build --output-on-failure
 
       - name: Package
@@ -61,7 +61,7 @@ jobs:
           path: dist/Vertexa-windows-x64.zip
 
       - name: Version and notes
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         id: ver
         run: |
           git fetch --tags --force
@@ -76,7 +76,7 @@ jobs:
           echo "name=Vertexa Alpha $n" >> "$GITHUB_OUTPUT"
 
       - name: Release
-        if: github.event_name != 'pull_request' && steps.ver.outputs.skip != '1'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.ver.outputs.skip != '1'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
@@ -88,7 +88,7 @@ jobs:
           files: dist/Vertexa-windows-x64.zip
 
       - name: Changelog into Alpha 1, earlier bN releases removed
-        if: github.event_name != 'pull_request' && steps.ver.outputs.skip != '1'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.ver.outputs.skip != '1'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

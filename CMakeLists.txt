@@ -75,7 +75,7 @@ set_source_files_properties(src/assets.c PROPERTIES OBJECT_DEPENDS "${VX_FONT_FI
 # Debug and RelWithDebInfo keep a console for logs; Release is a pure GUI app.
 target_link_options(vertexa PRIVATE $<IF:$<CONFIG:Release>,-mwindows,-mconsole> -static)   # no MinGW DLLs next to the exe
 
-# Deterministic tests of native pen routing; no window, GPU or tablet is required.
+# Deterministic editor regressions; no window, GPU or tablet is required.
 option(VX_INPUT_TESTS "Build the native pen input regression test" OFF)
 if(VX_INPUT_TESTS)
     enable_testing()
@@ -88,4 +88,14 @@ if(VX_INPUT_TESTS)
     target_link_options(pen_input_test PRIVATE -flto -static)
     target_link_libraries(pen_input_test PRIVATE user32 shell32 dwmapi ole32 comdlg32 advapi32 m)
     add_test(NAME pen_input COMMAND pen_input_test)
+
+    add_executable(editor_regression_test tests/editor_regression.c
+        src/doc/doc.c src/doc/bitmap.c src/io/fla.c src/io/xml.c)
+    target_include_directories(editor_regression_test PRIVATE src third_party)
+    target_compile_definitions(editor_regression_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_options(editor_regression_test PRIVATE -static)
+    target_link_libraries(editor_regression_test PRIVATE m)
+    add_test(NAME editor_regression COMMAND editor_regression_test)
+    set_tests_properties(editor_regression PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/xfl-audio")
 endif()

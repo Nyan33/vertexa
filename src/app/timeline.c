@@ -16,12 +16,17 @@ static struct {
     // frames: Ctrl adds ranges next to the main one (doc->sel); a selection can be dragged along
     Sel extra[32]; int nextra, xanchor_r, xanchor_f;
     int move_df;
+    bool timing_changed;
     // layers: Ctrl / Shift selection, drag and drop
     int *lsel;
     int lpress; float lpress_y; bool ldragging; int drop_ref, drop_where, drop_ok;
     // navigation
     int last_frame; V2 pan_m; float pan_sx, pan_sy, bar_grab;
 } T = {.cw = 18, .last_frame = -1};
+
+static void drag_timing(Doc *d, int len, int loop_a, int loop_b) {
+    if (doc_set_timing(d, len, loop_a, loop_b, !T.timing_changed)) T.timing_changed = true;
+}
 
 static int lsel_index(int id) { for (ptrdiff_t i = 0; i < arrlen(T.lsel); i++) if (T.lsel[i] == id) return (int)i; return -1; }
 static void lsel_only(int id) { arrsetlen(T.lsel, 0); arrput(T.lsel, id); }
@@ -609,6 +614,7 @@ static void grid(Rect fr, int *rows, int nrows) {
     }
     if (re.hover && !in_ruler && in_rect != -2 && !ctrl && !shift && T.drag == DRAG_NONE) ui_cursor(SAPP_MOUSECURSOR_RESIZE_EW);
     if (re.pressed) {
+        T.timing_changed = false;
         if (app.playing) app_play(false);
         if (in_ruler) {
             if (fabsf(m.x - X(len + 1)) <= 5) T.drag = DRAG_END;
@@ -659,10 +665,20 @@ static void grid(Rect fr, int *rows, int nrows) {
         }
         switch (T.drag) {
         case DRAG_SCRUB: doc_tl(d)->frame = mf; if (app.playing) app_play(false); break;
-        case DRAG_END: doc_tl(d)->len = MAX(1, (int)roundf((m.x - FX0 + T.sx) / cw)); d->loop_b = MIN(d->loop_b, doc_tl(d)->len); d->loop_a = MIN(d->loop_a, d->loop_b); break;
-        case DRAG_LOOP_A: d->loop_a = CLAMP(mf, 1, d->loop_b); break;
-        case DRAG_LOOP_B: d->loop_b = MAX(d->loop_a, (int)roundf((m.x - FX0 + T.sx) / cw)); break;
-        case DRAG_LOOP_MOVE: { int df = mf - T.grab_f; df = MAX(df, 1 - T.la0); d->loop_a = T.la0 + df; d->loop_b = T.lb0 + df; break; }
+        case DRAG_END: {
+            int new_len = MAX(1, (int)roundf((m.x - FX0 + T.sx) / cw));
+            int loop_b = d->nedit ? d->loop_b : MIN(d->loop_b, new_len);
+            int loop_a = d->nedit ? d->loop_a : MIN(d->loop_a, loop_b);
+            drag_timing(d, new_len, loop_a, loop_b);
+            break;
+        }
+        case DRAG_LOOP_A: drag_timing(d, len, CLAMP(mf, 1, d->loop_b), d->loop_b); break;
+        case DRAG_LOOP_B: drag_timing(d, len, d->loop_a, MAX(d->loop_a, (int)roundf((m.x - FX0 + T.sx) / cw))); break;
+        case DRAG_LOOP_MOVE: {
+            int df = MAX(mf - T.grab_f, 1 - T.la0);
+            drag_timing(d, len, T.la0 + df, T.lb0 + df);
+            break;
+        }
         case DRAG_SEL: {
             int r1 = CLAMP(mr, 0, nrows - 1);
             d->sel = (Sel){true, MIN(T.anchor_r, r1), MAX(T.anchor_r, r1), MIN(T.anchor_f, mf), MAX(T.anchor_f, mf)};

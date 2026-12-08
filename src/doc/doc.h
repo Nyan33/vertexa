@@ -143,6 +143,7 @@ Doc *doc_new(void);
 void doc_free(Doc *d);
 Doc *doc_clone(const Doc *d);
 void doc_touch(Doc *d);
+bool doc_set_timing(Doc *d, int len, int loop_a, int loop_b, bool snapshot);
 
 // the timeline being edited (scene or the innermost symbol being edited)
 Timeline *doc_tl(Doc *d);

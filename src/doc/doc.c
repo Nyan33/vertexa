@@ -236,6 +236,18 @@ Doc *doc_clone(const Doc *src) {
 
 void doc_touch(Doc *d) { d->version++; }
 
+// The timeline UI requests a snapshot only for the first actual change in a drag.
+bool doc_set_timing(Doc *d, int len, int loop_a, int loop_b, bool snapshot) {
+    Timeline *t = doc_tl(d);
+    if (t->len == len && d->loop_a == loop_a && d->loop_b == loop_b) return false;
+    if (snapshot) hist_commit(d);
+    t->len = len;
+    d->loop_a = loop_a;
+    d->loop_b = loop_b;
+    doc_touch(d);
+    return true;
+}
+
 Layer *doc_layer(Doc *d, int id) {
     Timeline *t = doc_tl(d);
     for (ptrdiff_t i = 0; i < arrlen(t->layers); i++) if (t->layers[i].id == id) return &t->layers[i];
