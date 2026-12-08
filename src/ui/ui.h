@@ -50,6 +50,9 @@ typedef struct {
     char edit[64]; int edit_len;
     // raw mouse positions received this frame (for drawing)
     V2 msamples[256]; int nmsamples;
+    V2 left_press_pos, left_release_pos;
+    int left_press_sample, left_release_sample;
+    bool left_press_event, left_release_event;
     bool hide_cursor;
 } Ui;
 

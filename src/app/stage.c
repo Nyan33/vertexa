@@ -426,8 +426,13 @@ void stage_ui(Rect r) {
     UiResp cre = has_cam ? ui_interact(ui_id("cam-view"), cb) : (UiResp){0};
     if (cre.clicked) S.cam_view = !S.cam_view;
 
-    UiResp re = zre.hover ? (UiResp){0} : ui_interact(ui_id("stage"), r);
     char t = app.tool;
+    V2 current_mouse = ui.in.mouse;
+    const bool cut_press = t == 'C' && ui.in.pressed[MB_LEFT] && ui.left_press_event;
+    if (cut_press) ui.in.mouse = ui.left_press_pos;
+    bool stage_blocked = cut_press ? rect_has(pill, ui.in.mouse) || (has_cam && rect_has(cb, ui.in.mouse)) : zre.hover;
+    UiResp re = stage_blocked ? (UiResp){0} : ui_interact(ui_id("stage"), r);
+    ui.in.mouse = current_mouse;
     if (ui.in.key_pressed[SAPP_KEYCODE_SPACE] && !ui.focus) S.space = true;
     if (!ui.in.key_down[SAPP_KEYCODE_SPACE]) S.space = false;
     bool pan_mode = S.space || t == 'H';
@@ -442,6 +447,7 @@ void stage_ui(Rect r) {
     if (re.pressed && pan_mode) { S.panning = true; S.pan_m = ui.in.mouse; S.pan_ox = S.ox; S.pan_oy = S.oy; }
     Layer *al = doc_active(app.doc);
     bool cam_edit = al && al->type == LT_CAMERA && !app.doc->nedit;   // the camera layer is active: the stage moves the camera
+    if (t != 'C' || pan_mode || S.panning || cam_edit || app_modal()) trim_cancel();
     if (!pan_mode && !S.panning && cam_edit && t != 'Z') camera_tool(&re);
     else if (!pan_mode && !S.panning) {
         switch (t) {
@@ -459,7 +465,7 @@ void stage_ui(Rect r) {
                 }
             }
             break;
-        case 'C': trim_tool(&re); break;
+        case 'C': if (!app_modal()) trim_tool(&re); break;
         case 'V': case 'A': case 'Q': case 'L': select_tool(&re, t); break;
         case 'N': case 'R': case 'O': shape_tool(&re, t); break;
         case 'K':

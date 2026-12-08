@@ -52,6 +52,14 @@ the sokol validation layer). Fonts and icons are embedded, so the result is a si
 Exports of `--selftest=fnf` go to `../research/tmp/`. Brush and theme presets live in `%APPDATA%\Vertexa`;
 point `APPDATA` at a scratch folder when running the self-tests.
 
+## Trim Edge (C)
+
+Sweep across the pieces you want removed, then release to apply the entire cut in one undo step.
+**Trim multiple** removes all crossed pieces up to their nearest real junctions; **Trim first** only
+takes the first eligible piece along the sweep. Unconnected strokes are left alone unless you choose
+**Delete whole strokes**. Hold **Ctrl** or enable **All layers** to include other visible, unlocked
+layers. Locked layers can still stop a cut. A click alone never cuts the artwork.
+
 ## Timeline audio and gradient fills
 
 - Drag or click the timeline ruler to hear a one-frame preview of visible audio layers. **Control > Scrub Audio** turns the preview off without muting ordinary playback.

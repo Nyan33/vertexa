@@ -26,6 +26,7 @@ set(VX_SOURCES
     src/doc/io.c
     src/doc/bitmap.c
     src/geom/geom.c
+    src/geom/cutter.c
     src/render/scene.c
     src/brush/brush.c
     src/app/app.c
@@ -105,4 +106,11 @@ if(VX_INPUT_TESTS)
     target_link_options(audio_preview_test PRIVATE -static)
     target_link_libraries(audio_preview_test PRIVATE m)
     add_test(NAME audio_preview COMMAND audio_preview_test)
+
+    add_executable(cutter_test tests/cutter.c src/app/trim.c src/geom/cutter.c src/geom/geom.c src/brush/brush.c src/doc/doc.c)
+    target_include_directories(cutter_test PRIVATE src third_party)
+    target_compile_options(cutter_test PRIVATE -O2 -flto -fwhole-program)
+    target_link_options(cutter_test PRIVATE -flto -static)
+    target_link_libraries(cutter_test PRIVATE m)
+    add_test(NAME cutter COMMAND cutter_test)
 endif()

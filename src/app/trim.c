@@ -1,23 +1,9 @@
-// Trim Edge: removes the part of a stroke between its nearest intersections with other strokes
-// (or with itself). Click a segment, or drag across several. A stroke that crosses nothing is
-// removed whole. Intersections are taken on the centerlines, so the cut ends tuck under the
-// crossing line.
+// Gesture UI for the Cutter; the section helpers are also used by Selection.
 #include "app/app.h"
+#include "geom/cutter.h"
 #include "geom/geom.h"
 #include "render/scene.h"
-
-typedef struct {
-    bool valid;
-    int item;            // index in the active drawing
-    float a, b;          // arc-length range that would be removed
-    Path path;
-    bool closed;
-} TrimHit;
-
-static TrimHit hover;
-static bool dragging;
-static V2 last_local;
-static int trimmed_count;
+#include "sokol/sokol_app.h"
 
 static float path_step(void) { return MAX(0.4f, 1.5f * st_unit()); }
 
@@ -87,35 +73,6 @@ static void range_around(const Path *P, const float *cuts, bool closed, float u,
     }
 }
 
-static void hit_item(Item *it, int k, V2 p, TrimHit *h) {
-    h->path = path_of(it, path_step());
-    h->closed = (it->flags & ITF_CLOSED) != 0;
-    float u = path_project(&h->path, p, NULL);
-    h->item = k;
-    if (app.trim_mode == TRIM_WHOLE) { h->a = 0; h->b = h->path.len; }
-    else {
-        float *cuts = collect_cuts(&h->path, it, app.trim_all_layers);
-        range_around(&h->path, cuts, h->closed, u, &h->a, &h->b);
-        if (h->closed && !arrlen(cuts)) { h->a = 0; h->b = h->path.len; }
-        arrfree(cuts);
-    }
-    h->valid = true;
-}
-
-static bool find_hit(V2 p, float tol, TrimHit *h) {
-    Drawing *dr = st_drawing(false);
-    if (!dr) return false;
-    for (ptrdiff_t k = arrlen(dr->items) - 1; k >= 0; k--) {
-        Item *it = &dr->items[k];
-        if (it->kind != IT_STROKE || it->erase || !item_hit(it, p, tol)) continue;
-        hit_item(it, (int)k, p, h);
-        return true;
-    }
-    return false;
-}
-
-static void hit_free(TrimHit *h) { if (h->valid) path_free(&h->path); h->valid = false; }
-
 // dense points of the path between arc lengths s0 and s1
 static void piece_points(const Path *P, float s0, float s1, SPt **out) {
     arrput(*out, path_at(P, s0));
@@ -123,127 +80,65 @@ static void piece_points(const Path *P, float s0, float s1, SPt **out) {
     arrput(*out, path_at(P, s1));
 }
 
-static void apply(TrimHit *h) {
-    Drawing *dr = st_drawing(false);
-    if (!dr || h->item >= arrlen(dr->items)) return;
-    Item style = dr->items[h->item];
-    float L = h->path.len, minlen = 0.5f * st_unit();
-    Item pieces[2]; int np = 0;
-    float eps = 0.12f * st_unit();
-    if (h->b - h->a < L - 1e-3f) {
-        if (h->closed) {
-            // a closed outline opens up: one piece from b around to a
-            SPt *pts = NULL;
-            float a = h->a < 0 ? h->a + L : h->a, b = h->b > L ? h->b - L : h->b;
-            if (b <= a) { piece_points(&h->path, b, a, &pts); }
-            else { piece_points(&h->path, b, L, &pts); SPt *tail = NULL; piece_points(&h->path, 0, a, &tail); for (ptrdiff_t i = 1; i < arrlen(tail); i++) arrput(pts, tail[i]); arrfree(tail); }
-            if (arrlen(pts) > 1) pieces[np++] = stroke_from_dense(pts, (int)arrlen(pts), &style, eps);
-            arrfree(pts);
-        } else {
-            if (h->a > minlen) { SPt *pts = NULL; piece_points(&h->path, 0, h->a, &pts); pieces[np++] = stroke_from_dense(pts, (int)arrlen(pts), &style, eps); arrfree(pts); }
-            if (L - h->b > minlen) { SPt *pts = NULL; piece_points(&h->path, h->b, L, &pts); pieces[np++] = stroke_from_dense(pts, (int)arrlen(pts), &style, eps); arrfree(pts); }
-        }
-    }
-    item_free(&dr->items[h->item]);
-    arrdel(dr->items, h->item);
-    for (int i = np - 1; i >= 0; i--) arrins(dr->items, h->item, pieces[i]);
-    doc_touch(app.doc);
-    trimmed_count++;
+static struct {
+    Doc *doc;
+    Timeline *timeline;
+    int frame, layer;
+    u32 version;
+    bool all;
+    V2 *points;
+} G;
+
+void trim_cancel(void) {
+    G.doc = NULL;
+    arrsetlen(G.points, 0);
 }
 
-// segment the pointer moved along crosses a stroke centerline -> trim that piece
-static void trim_crossings(V2 a, V2 b) {
-    Drawing *dr = st_drawing(false);
-    if (!dr) return;
-    for (int guard = 0; guard < 64; guard++) {
-        bool any = false;
-        for (ptrdiff_t k = arrlen(dr->items) - 1; k >= 0 && !any; k--) {
-            Item *it = &dr->items[k];
-            if (it->kind != IT_STROKE || it->erase) continue;
-            if (MAX(a.x, b.x) < it->bx0 || MIN(a.x, b.x) > it->bx1 || MAX(a.y, b.y) < it->by0 || MIN(a.y, b.y) > it->by1) continue;
-            Path P = path_of(it, path_step());
-            for (ptrdiff_t i = 0; i + 1 < arrlen(P.p) && !any; i++) {
-                float t;
-                if (seg_isect(a, b, v2(P.p[i].x, P.p[i].y), v2(P.p[i + 1].x, P.p[i + 1].y), NULL, &t)) {
-                    V2 x = v2(lerpf(P.p[i].x, P.p[i + 1].x, t), lerpf(P.p[i].y, P.p[i + 1].y, t));
-                    TrimHit h = {0};
-                    hit_item(it, (int)k, x, &h);
-                    path_free(&P);
-                    apply(&h);
-                    hit_free(&h);
-                    any = true;
-                    break;
-                }
-            }
-            if (!any) path_free(&P);
-        }
-        if (!any) break;
-        dr = st_drawing(false);
-        if (!dr) break;
+static void sample(V2 p, float threshold) {
+    if (!arrlen(G.points) || hypotf(p.x - arrlast(G.points).x, p.y - arrlast(G.points).y) >= threshold) {
+        if (arrlen(G.points) < 4096) arrput(G.points, p);
+        else arrlast(G.points) = p;
     }
 }
 
 void trim_tool(UiResp *re) {
-    hit_free(&hover);
-    V2 p = st_local(ui.in.mouse);
+    Doc *d = app.doc;
+    Timeline *tl = doc_tl(d);
+    if (G.doc && (G.doc != d || G.timeline != tl || G.frame != tl->frame ||
+                  G.layer != tl->active || G.version != d->version || ui.in.key_pressed[SAPP_KEYCODE_ESCAPE])) trim_cancel();
+    if (re->hover || G.doc) ui_cursor(SAPP_MOUSECURSOR_CROSSHAIR);
     if (re->pressed) {
-        const char *why = st_cannot_edit();
+        trim_cancel();
+        G.all = app.trim_all_layers || (ui.in.mods & MOD_CTRL);
+        const char *why = G.all ? NULL : st_cannot_edit();
         if (why) { app_toast("%s", why); return; }
-        app_commit();
-        trimmed_count = 0;
-        dragging = true;
-        last_local = p;
-        TrimHit h = {0};
-        if (find_hit(p, 3 * st_unit(), &h)) apply(&h);
-        hit_free(&h);
-        return;
+        if (app.playing) app_play(false);
+        G.doc = d; G.timeline = tl; G.frame = tl->frame; G.layer = tl->active; G.version = d->version;
+        sample(st_local(ui.press_pos), 0);
     }
-    if (dragging) {
-        if (re->held) {
-            if (hypotf(p.x - last_local.x, p.y - last_local.y) > 0.5f * st_unit()) { trim_crossings(last_local, p); last_local = p; }
-        } else {
-            dragging = false;
-            if (!trimmed_count) app_toast("Nothing to trim here. Click or drag across a stroke");
-        }
-        return;
+    if (!G.doc) return;
+    if (re->held || re->released) {
+        int start = re->pressed ? (ui.left_press_event ? ui.left_press_sample : ui.nmsamples) : 0;
+        int stop = re->released && ui.left_release_event ? ui.left_release_sample : ui.nmsamples;
+        for (int i = start; i < stop; i++) sample(st_local(ui.msamples[i]), 0.4f * st_unit());
+        V2 end = re->released && ui.left_release_event ? ui.left_release_pos : ui.in.mouse;
+        sample(st_local(end), 0.15f * st_unit());
     }
-    if (re->hover && !st_cannot_edit()) find_hit(p, 3 * st_unit(), &hover);
+    if (re->released) {
+        if (arrlen(G.points) >= 2 && cutter_sweep(d, G.points, (int)arrlen(G.points), app.trim_mode, G.all)) select_clear();
+        trim_cancel();
+    } else if (!re->held) trim_cancel();
 }
 
 void trim_overlay(void) {
-    if (!hover.valid || dragging) return;
-    Drawing *dr = st_drawing(false);
-    if (!dr || hover.item >= arrlen(dr->items)) return;
-    float z = 1.0f / st_unit();
-    Path *P = &hover.path;
-    float a = hover.a, b = hover.b, L = P->len;
-    // draw [a, b], wrapping for closed strokes
-    float ranges[2][2]; int nr = 0;
-    if (a < 0) { ranges[nr][0] = a + L; ranges[nr][1] = L; nr++; a = 0; }
-    if (b > L) { ranges[nr][0] = 0; ranges[nr][1] = b - L; nr++; b = L; }
-    ranges[nr][0] = a; ranges[nr][1] = b; nr++;
-    for (int r = 0; r < nr; r++) {
-        float s0 = ranges[r][0], s1 = ranges[r][1];
-        int steps = MAX(2, (int)((s1 - s0) * z / 3));
-        V2 prev = st_screen(v2(path_at(P, s0).x, path_at(P, s0).y));
-        for (int i = 1; i <= steps; i++) {
-            SPt q = path_at(P, s0 + (s1 - s0) * i / steps);
-            V2 cur = st_screen(v2(q.x, q.y));
-            dl_line(ui.dl, prev, cur, MAX(3.0f, q.r * 2 * z * 0.7f), col_a(C_AC, 0x9c));
-            prev = cur;
-        }
+    if (G.doc != app.doc || !arrlen(G.points)) return;
+    V2 end = st_screen(arrlast(G.points));
+    for (int i = 0; i + 1 < arrlen(G.points); i++) {
+        V2 a = st_screen(G.points[i]), b = st_screen(G.points[i + 1]);
+        dl_line(ui.dl, a, b, 3.5f, col_a(C_BG, 0xe0));
+        dl_line(ui.dl, a, b, 1.5f, C_AC);
     }
-    if (hover.b - hover.a < L - 1e-3f) {
-        for (int e = 0; e < 2; e++) {
-            float s = e ? hover.b : hover.a;
-            if (s < 0) s += L;
-            if (s > L) s -= L;
-            SPt q = path_at(P, s);
-            V2 c = st_screen(v2(q.x, q.y));
-            dl_circle(ui.dl, c, 4, hex(0xffffff));
-            dl_circle_border(ui.dl, c, 4, 1.5f, C_AC);
-        }
-    }
+    dl_circle(ui.dl, end, 2.5f, C_AC);
 }
 
 /* ── shared with the Selection tool: sections of strokes between their intersections ── */

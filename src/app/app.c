@@ -285,7 +285,7 @@ void app_init(void) {
     for (int i = 0; i < COUNT(sw); i++) app.swatches[app.nswatches++] = hex(sw[i]);
     app.shape_width = 2; app.shape_fill = true; app.shape_line = true;
     app.bucket_gap = 1;
-    app.trim_mode = TRIM_TO_INTERSECTION;
+    app.trim_mode = TRIM_MULTIPLE;
 }
 
 void app_toast(const char *fmt, ...) {

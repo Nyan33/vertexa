@@ -107,8 +107,10 @@ static void selftest_edit(int f) {
     drag_line(f, 30, 10, v2(500, 170), v2(500, 550));
     drag_line(f, 42, 10, v2(780, 170), v2(780, 550));
     if (f == 54) in_key(SAPP_KEYCODE_C, 0);
-    static const float cuts[8][2] = {{450, 250}, {830, 250}, {450, 470}, {830, 470}, {500, 205}, {500, 515}, {780, 205}, {780, 515}};
-    for (int i = 0; i < 8; i++) click_at(f, 56 + i * 3, stage_to_screen(v2(cuts[i][0], cuts[i][1])));
+    drag_line(f, 56, 4, v2(450, 220), v2(450, 500));
+    drag_line(f, 62, 4, v2(830, 220), v2(830, 500));
+    drag_line(f, 68, 4, v2(470, 205), v2(810, 205));
+    drag_line(f, 74, 4, v2(470, 515), v2(810, 515));
     if (f == 82) { vx_log("selftest: items after trim = %d", st_drawing(false) ? (int)arrlen(st_drawing(false)->items) : -1); app_set_color(hex(0xff6f5e)); }
     if (f == 83) in_key(SAPP_KEYCODE_K, 0);
     click_at(f, 85, stage_to_screen(v2(640, 360)));
@@ -871,6 +873,7 @@ static void frame(void) {
     in->nchars = 0;
     in->dbl = false;
     ui.nmsamples = 0;
+    ui.left_press_event = ui.left_release_event = false;
 
     M.frames++;
     if (M.capture && M.frames == M.capture_frame) {
@@ -896,6 +899,9 @@ static void event(const sapp_event *e) {
         in->mouse = v2(e->mouse_x / s, e->mouse_y / s);
         in->down[b] = true; in->pressed[b] = true;
         if (b == MB_LEFT) {
+            ui.left_press_event = true;
+            ui.left_press_pos = in->mouse;
+            ui.left_press_sample = ui.nmsamples;
             double t = stm_sec(stm_now());
             if (t - M.last_press < 0.35 && fabsf(in->mouse.x - M.last_press_pos.x) < 4 && fabsf(in->mouse.y - M.last_press_pos.y) < 4) in->dbl = true;
             M.last_press = t; M.last_press_pos = in->mouse;
@@ -905,6 +911,11 @@ static void event(const sapp_event *e) {
     case SAPP_EVENTTYPE_MOUSE_UP: {
         int b = e->mouse_button == SAPP_MOUSEBUTTON_LEFT ? MB_LEFT : e->mouse_button == SAPP_MOUSEBUTTON_RIGHT ? MB_RIGHT : MB_MIDDLE;
         in->down[b] = false; in->released[b] = true;
+        if (b == MB_LEFT) {
+            ui.left_release_event = true;
+            ui.left_release_pos = v2(e->mouse_x / s, e->mouse_y / s);
+            ui.left_release_sample = ui.nmsamples;
+        }
         break;
     }
     case SAPP_EVENTTYPE_MOUSE_SCROLL: in->wheel_x += e->scroll_x; in->wheel_y += e->scroll_y; break;
@@ -931,6 +942,7 @@ static void event(const sapp_event *e) {
         if (!app_quit_requested()) sapp_cancel_quit();   // unsaved documents: ask first
         break;
     case SAPP_EVENTTYPE_UNFOCUSED:
+        trim_cancel();
         memset(in->down, 0, sizeof(in->down));
         memset(in->key_down, 0, sizeof(in->key_down));
         break;

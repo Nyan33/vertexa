@@ -2,6 +2,7 @@
 #pragma once
 #include "doc/doc.h"
 #include "brush/brush.h"
+#include "geom/cutter.h"
 #include "ui/ui.h"
 #include "render/scene.h"
 
@@ -41,7 +42,6 @@ int tipimg_bitmap(const char *name);
 bool tipimg_import(const char *path, char *name, int cap);
 bool tipimg_add(const char *base, const u8 *png, size_t size, char *name, int cap);   // a PNG kept as base.png
 
-enum { TRIM_TO_INTERSECTION, TRIM_WHOLE };
 enum { SELM_STROKES, SELM_SECTIONS };            // what a click picks
 enum { SELB_CUT, SELB_TOUCHED };                 // what a drag box / lasso picks
 enum { SELT_ALL, SELT_LINES, SELT_FILLS };       // which vectors the selection tools see
@@ -234,6 +234,7 @@ void st_invalidate(void);                  // force a stage re-render
 // tools
 void trim_tool(UiResp *re);
 void trim_overlay(void);
+void trim_cancel(void);
 #include "geom/geom.h"
 float cut_step(void);                                                        // centerline sampling used for cuts
 bool stroke_section_at(const Path *P, const Item *it, V2 p, float *a, float *b);   // part around p between intersections

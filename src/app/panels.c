@@ -101,11 +101,11 @@ void context_bar(Rect r) {
     }
     case 'E': c_slider("Size", &app.eraser_size, 2, 200, "%d"); break;
     case 'C': {
-        static const char *modes[] = {"Up to intersection", "Whole stroke"};
-        c_drop("trim-mode", modes, 2, &app.trim_mode, 170);
-        c_chip("All layers", &app.trim_all_layers, "Lines on other layers also stop the cut");
+        static const char *modes[] = {"Trim multiple", "Trim first", "Delete whole strokes"};
+        c_drop("trim-mode", modes, 3, &app.trim_mode, 170);
+        c_chip("All layers", &app.trim_all_layers, "Cut visible, unlocked layers (hold Ctrl for one cut)");
         c_sep();
-        c_hint("Click a segment, or drag across several");
+        c_hint("Sweep across line ends to trim at crossings. Release to cut.");
         break;
     }
     case 'N': case 'R': case 'O': {
