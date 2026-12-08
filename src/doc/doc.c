@@ -8,6 +8,66 @@ static const u32 LABEL_RGB[] = {0xff5d73, 0xffb347, 0x46c2ff, 0x8b7bff, 0x3ddc97
 
 /* ── items ── */
 
+Color gradient_sample(const GStop *stops, int count, float pos) {
+    if (!count) return 0;
+    if (pos >= stops[count - 1].pos) return stops[count - 1].c;
+    if (pos <= stops[0].pos) return stops[0].c;
+    for (int i = 1; i < count; i++) {
+        if (pos < stops[i].pos) {
+            float t = (pos - stops[i - 1].pos) / (stops[i].pos - stops[i - 1].pos);
+            return col_mix(stops[i - 1].c, stops[i].c, t);
+        }
+    }
+    return stops[count - 1].c;
+}
+
+void fill_set_gradient(Item *it, u8 kind, Color second) {
+    if (kind == it->grad) return;
+    if (kind == GR_NONE) {
+        if (arrlen(it->stops)) it->color = it->stops[0].c;
+        arrfree(it->stops);
+    } else if (it->grad == GR_NONE) {
+        float w = MAX(1.0f, it->bx1 - it->bx0), h = MAX(1.0f, it->by1 - it->by0);
+        it->m = (Mat){w / 1638.4f, 0, 0, h / 1638.4f,
+                      (it->bx0 + it->bx1) * 0.5f, (it->by0 + it->by1) * 0.5f};
+        it->sym = 0;
+        it->spread = SP_PAD;
+        arrput(it->stops, ((GStop){0, it->color}));
+        arrput(it->stops, ((GStop){1, second}));
+    }
+    it->grad = kind;
+}
+
+int gradient_add_stop(Item *it) {
+    int n = (int)arrlen(it->stops), at = -1;
+    float gap = 0, pos = 0;
+    for (int i = 0; i <= n; i++) {
+        float a = i ? it->stops[i - 1].pos : 0;
+        float b = i < n ? it->stops[i].pos : 1;
+        if (b - a > gap) { gap = b - a; pos = (a + b) * 0.5f; at = i; }
+    }
+    if (at < 0) return -1;
+    Color c = n ? gradient_sample(it->stops, n, pos) : it->color;
+    arrins(it->stops, at, ((GStop){pos, c}));
+    return at;
+}
+
+bool gradient_remove_stop(Item *it, int index) {
+    if (arrlen(it->stops) <= 2 || index < 0 || index >= arrlen(it->stops)) return false;
+    arrdel(it->stops, index);
+    return true;
+}
+
+bool gradient_move_stop(Item *it, int index, float pos) {
+    int n = (int)arrlen(it->stops);
+    if (index < 0 || index >= n) return false;
+    pos = clampf(pos, index > 0 ? it->stops[index - 1].pos : 0,
+                     index + 1 < n ? it->stops[index + 1].pos : 1);
+    if (it->stops[index].pos == pos) return false;
+    it->stops[index].pos = pos;
+    return true;
+}
+
 void item_free(Item *it) { arrfree(it->pts); arrfree(it->poly); arrfree(it->starts); arrfree(it->filters); arrfree(it->stops); }
 
 const char *FILTER_NAMES[FX_COUNT] = {"Blur", "Glow", "Drop Shadow", "Adjust Color"};

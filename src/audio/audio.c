@@ -5,7 +5,7 @@
 #include "audio/audio.h"
 #include "sokol/sokol_audio.h"
 #include "sokol/sokol_log.h"
-#include <stdatomic.h>
+#include <windows.h>
 
 int audio_decode(const unsigned char *data, unsigned size, float **out, int *rate);
 
@@ -53,76 +53,115 @@ float sound_peak(const Sound *s, double t0, double t1) {   // loudest between tw
 
 typedef struct { const Sound *s; double start; } Voice;   // start: timeline seconds where the sound begins
 
+enum { AUDIO_IDLE, AUDIO_PLAY, AUDIO_SCRUB };
+static SRWLOCK mix_lock = SRWLOCK_INIT;
 static struct {
     bool ready;
     int rate;
-    Voice v[32]; int nv;
-    double t0;                 // timeline seconds at the first frame sent
-    atomic_llong sent;         // frames sent to the device since t0
-    atomic_bool on;
+    Voice v[32]; int nv, mode;
+    double t0;
+    long long sent, limit;
 } MX;
 
 static void stream(float *buf, int frames, int channels) {
-    if (!atomic_load(&MX.on)) { memset(buf, 0, sizeof(float) * (size_t)frames * (size_t)channels); return; }
-    long long p0 = atomic_load(&MX.sent);
-    for (int i = 0; i < frames; i++) {
-        double t = MX.t0 + (double)(p0 + i) / MX.rate;
+    memset(buf, 0, sizeof(float) * (size_t)frames * (size_t)channels);
+    // Do not block the device thread while the UI switches to another frame.
+    if (!TryAcquireSRWLockExclusive(&mix_lock)) return;
+    if (MX.mode == AUDIO_IDLE) { ReleaseSRWLockExclusive(&mix_lock); return; }
+    int n = frames;
+    const bool scrub = MX.mode == AUDIO_SCRUB;
+    if (scrub) n = (int)MIN((long long)frames, MX.limit - MX.sent);
+    for (int i = 0; i < n; i++) {
+        const long long p = MX.sent + i;
+        double t = MX.t0 + (double)p / MX.rate;
         float l = 0, r = 0;
         for (int k = 0; k < MX.nv; k++) {
             const Sound *s = MX.v[k].s;
             double x = (t - MX.v[k].start) * s->rate;
-            if (x < 0 || x >= s->nframes - 1) continue;
-            int j = (int)x; float f = (float)(x - j);
-            l += s->pcm[2 * j] + (s->pcm[2 * j + 2] - s->pcm[2 * j]) * f;
-            r += s->pcm[2 * j + 1] + (s->pcm[2 * j + 3] - s->pcm[2 * j + 1]) * f;
+            if (x < 0 || x >= s->nframes) continue;
+            int j = (int)x, next = MIN(j + 1, s->nframes - 1);
+            float f = (float)(x - j);
+            l += lerpf(s->pcm[2 * j], s->pcm[2 * next], f);
+            r += lerpf(s->pcm[2 * j + 1], s->pcm[2 * next + 1], f);
         }
-        l = clampf(l, -1, 1); r = clampf(r, -1, 1);
+        // Short fades limit clicks at the ends of scrub snippets.
+        const float fade = (float)MAX(1, MX.rate / 300);
+        float gain = scrub ? MIN(1.0f, (float)MIN(p, MX.limit - p - 1) / fade) : 1.0f;
+        l = clampf(l * gain, -1, 1); r = clampf(r * gain, -1, 1);
         if (channels == 1) buf[i] = (l + r) * 0.5f;
-        else { buf[i * channels] = l; buf[i * channels + 1] = r; for (int c = 2; c < channels; c++) buf[i * channels + c] = 0; }
+        else { buf[i * channels] = l; buf[i * channels + 1] = r; }
     }
-    atomic_store(&MX.sent, p0 + frames);
+    MX.sent += n;
+    if (scrub && MX.sent >= MX.limit) MX.mode = AUDIO_IDLE;
+    ReleaseSRWLockExclusive(&mix_lock);
 }
 
 static bool device(void) {
-    if (MX.ready) return saudio_isvalid();
+    if (MX.ready) return saudio_isvalid() && MX.rate > 0;
     MX.ready = true;
     saudio_setup(&(saudio_desc){.num_channels = 2, .stream_cb = stream, .logger.func = slog_func});
     MX.rate = saudio_sample_rate();
     return saudio_isvalid() && MX.rate > 0;
 }
 
-bool audio_play(Doc *d, int frame) {
-    audio_stop();
+static int collect_voices(Doc *d, Voice *voices, int cap) {
+    int n = 0;
     Timeline *t = &d->scene;
-    MX.nv = 0;
-    for (ptrdiff_t i = 0; i < arrlen(t->layers) && MX.nv < 32; i++) {
+    for (ptrdiff_t i = 0; i < arrlen(t->layers) && n < cap; i++) {
         Layer *l = &t->layers[i];
         if (l->type != LT_AUDIO || !l->sound || !arrlen(l->keys)) continue;
         bool hidden = l->hidden;
         for (int pid = l->parent, g = 0; pid && !hidden && g < 64; g++) {
             Layer *p = NULL;
-            for (ptrdiff_t k = 0; k < arrlen(t->layers); k++) if (t->layers[k].id == pid) p = &t->layers[k];
+            for (ptrdiff_t k = 0; k < arrlen(t->layers); k++) if (t->layers[k].id == pid) { p = &t->layers[k]; break; }
             if (!p) break;
             hidden = p->hidden; pid = p->parent;
         }
         Sound *s = sound_get(l->sound);
         if (hidden || !s) continue;
-        MX.v[MX.nv++] = (Voice){s, (l->keys[0].f - 1) / (double)d->fps};   // the sound starts on the layer's first key
+        voices[n++] = (Voice){s, (l->keys[0].f - 1) / (double)d->fps};
     }
-    if (!MX.nv || !device()) return false;
-    MX.t0 = (frame - 1) / (double)d->fps;
-    atomic_store(&MX.sent, 0);
-    atomic_store(&MX.on, true);
+    return n;
+}
+
+static bool audio_start(Doc *d, int frame, int mode) {
+    if (d->nedit || d->fps <= 0) { audio_stop(); return false; }
+    Voice voices[COUNT(MX.v)];
+    const int n = collect_voices(d, voices, COUNT(voices));
+    if (!n || !device()) { audio_stop(); return false; }
+    AcquireSRWLockExclusive(&mix_lock);
+    memcpy(MX.v, voices, (size_t)n * sizeof(*voices));
+    MX.nv = n;
+    MX.t0 = (MAX(frame, 1) - 1) / (double)d->fps;
+    MX.sent = 0;
+    MX.limit = mode == AUDIO_SCRUB ? MAX(1, (long long)llround(MX.rate / (double)d->fps)) : 0;
+    MX.mode = mode;
+    ReleaseSRWLockExclusive(&mix_lock);
     return true;
 }
 
-void audio_stop(void) { atomic_store(&MX.on, false); }
-bool audio_playing(void) { return atomic_load(&MX.on); }
+bool audio_play(Doc *d, int frame) { return audio_start(d, frame, AUDIO_PLAY); }
+void audio_scrub(Doc *d, int frame) { audio_start(d, frame, AUDIO_SCRUB); }
 
-// timeline seconds being heard right now (what was sent, minus what still waits in the device buffer)
-double audio_time(void) {
-    double lag = MX.ready && saudio_isvalid() ? saudio_buffer_frames() / (double)MAX(1, MX.rate) : 0;
-    return MX.t0 + MAX(0.0, atomic_load(&MX.sent) / (double)MAX(1, MX.rate) - lag);
+void audio_stop(void) {
+    AcquireSRWLockExclusive(&mix_lock);
+    MX.mode = AUDIO_IDLE;
+    ReleaseSRWLockExclusive(&mix_lock);
 }
 
+bool audio_playing(void) {
+    AcquireSRWLockShared(&mix_lock);
+    bool playing = MX.mode == AUDIO_PLAY;
+    ReleaseSRWLockShared(&mix_lock);
+    return playing;
+}
+
+// Timeline seconds being heard right now (sent frames minus the device buffer).
+double audio_time(void) {
+    double lag = MX.ready && saudio_isvalid() ? saudio_buffer_frames() / (double)MAX(1, MX.rate) : 0;
+    AcquireSRWLockShared(&mix_lock);
+    double time = MX.t0 + MAX(0.0, MX.sent / (double)MAX(1, MX.rate) - lag);
+    ReleaseSRWLockShared(&mix_lock);
+    return time;
+}
 void audio_shutdown(void) { if (MX.ready && saudio_isvalid()) saudio_shutdown(); }

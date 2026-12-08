@@ -72,6 +72,13 @@ typedef struct {
     float bx0, by0, bx1, by1;   // bounds in drawing space (strokes and fills)
 } Item;
 
+// The renderer and the Properties preview use the same gradient interpolation.
+Color gradient_sample(const GStop *stops, int count, float pos);
+void fill_set_gradient(Item *it, u8 kind, Color second);
+int gradient_add_stop(Item *it);
+bool gradient_remove_stop(Item *it, int index);
+bool gradient_move_stop(Item *it, int index, float pos);
+
 enum { IMG_NONE, IMG_STAMPS, IMG_ALONG };   // the image stamped along the stroke / stretched over all of it
 enum { IMGF_FLIP_X = 1, IMGF_FLIP_Y = 2, IMGF_FIXED = 4 };   // FIXED: stamps don't turn with the stroke
 typedef Item Stroke;   // brush code still speaks about strokes

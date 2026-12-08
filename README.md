@@ -52,6 +52,11 @@ the sokol validation layer). Fonts and icons are embedded, so the result is a si
 Exports of `--selftest=fnf` go to `../research/tmp/`. Brush and theme presets live in `%APPDATA%\Vertexa`;
 point `APPDATA` at a scratch folder when running the self-tests.
 
+## Timeline audio and gradient fills
+
+- Drag or click the timeline ruler to hear a one-frame preview of visible audio layers. **Control > Scrub Audio** turns the preview off without muting ordinary playback.
+- Select one vector fill and open **Properties > Fill**. Choose Solid, Linear gradient or Radial gradient. Select a stop on the ramp (or with the arrow buttons), use **+ / -** to add and remove stops, and click the stop swatch to apply the current Fill color. Position and opacity are separate controls.
+
 ## Architecture
 
 ```

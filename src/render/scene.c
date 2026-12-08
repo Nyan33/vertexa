@@ -380,13 +380,7 @@ static u32 ramp_tex(const GStop *st, int n) {
     u8 px[256 * 4];
     for (int i = 0; i < 256; i++) {
         float t = i / 255.0f;
-        Color c = st[0].c;
-        if (t >= st[n - 1].pos) c = st[n - 1].c;
-        else for (int k = 0; k + 1 < n; k++) if (t >= st[k].pos && t <= st[k + 1].pos) {
-            float u = st[k + 1].pos > st[k].pos ? (t - st[k].pos) / (st[k + 1].pos - st[k].pos) : 0;
-            c = col_lerp(st[k].c, st[k + 1].c, u);
-            break;
-        }
+        Color c = gradient_sample(st, n, t);
         c = cx_apply(c);
         float a = ((c >> 24) & 255) / 255.0f;
         px[i * 4 + 0] = (u8)roundf((c & 255) * a); px[i * 4 + 1] = (u8)roundf(((c >> 8) & 255) * a);

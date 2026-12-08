@@ -98,4 +98,11 @@ if(VX_INPUT_TESTS)
     add_test(NAME editor_regression COMMAND editor_regression_test)
     set_tests_properties(editor_regression PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/xfl-audio")
+
+    add_executable(audio_preview_test tests/audio_preview.c src/audio/audio.c src/doc/doc.c)
+    target_include_directories(audio_preview_test PRIVATE src third_party)
+    target_compile_definitions(audio_preview_test PRIVATE _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_options(audio_preview_test PRIVATE -static)
+    target_link_libraries(audio_preview_test PRIVATE m)
+    add_test(NAME audio_preview COMMAND audio_preview_test)
 endif()

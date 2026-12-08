@@ -259,6 +259,7 @@ static struct {
 
 static void prefs_defaults(void) {
     app.autosave_min = 0; app.recovery_min = 2; app.undo_steps = 100; app.ui_zoom = 1;
+    app.scrub_audio = true;
     app.pen_eraser_tool = false; app.size_fixed = false; app.gpu_low = false; app.msaa = 8; app.stage_res = 100; app.stats = false;
 }
 
@@ -268,8 +269,8 @@ static void prefs_save(void) {
     if (!plat_config_path("settings.txt", path, sizeof(path))) return;
     FILE *f = plat_fopen(path, "wb");
     if (!f) return;
-    fprintf(f, "# Vertexa settings\nautosave=%d\nrecovery=%d\nundo=%d\nui_zoom=%g\npen_eraser_tool=%d\nsize_fixed=%d\ngpu_low=%d\nmsaa=%d\nstage_res=%d\nstats=%d\n",
-            app.autosave_min, app.recovery_min, app.undo_steps, app.ui_zoom, app.pen_eraser_tool, app.size_fixed, app.gpu_low, app.msaa, app.stage_res, app.stats);
+    fprintf(f, "# Vertexa settings\nautosave=%d\nrecovery=%d\nundo=%d\nui_zoom=%g\npen_eraser_tool=%d\nsize_fixed=%d\ngpu_low=%d\nmsaa=%d\nstage_res=%d\nstats=%d\nscrub_audio=%d\n",
+            app.autosave_min, app.recovery_min, app.undo_steps, app.ui_zoom, app.pen_eraser_tool, app.size_fixed, app.gpu_low, app.msaa, app.stage_res, app.stats, app.scrub_audio);
     fclose(f);
 }
 
@@ -287,6 +288,7 @@ static void prefs_load(void) {
         else if (!strcmp(key, "recovery")) app.recovery_min = CLAMP((int)v, 0, 60);
         else if (!strcmp(key, "undo")) app.undo_steps = CLAMP((int)v, 10, 2000);
         else if (!strcmp(key, "ui_zoom")) app.ui_zoom = clampf(v, 0.75f, 2);
+        else if (!strcmp(key, "scrub_audio")) app.scrub_audio = v != 0;
         else if (!strcmp(key, "pen_eraser_tool")) app.pen_eraser_tool = v != 0;
         else if (!strcmp(key, "gpu_low")) app.gpu_low = v != 0;
         else if (!strcmp(key, "size_fixed")) app.size_fixed = v != 0;

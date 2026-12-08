@@ -48,9 +48,29 @@ static void test_xfl_import(void) {
     }
 }
 
+static void test_gradient(void) {
+    Item it = {.kind = IT_FILL, .color = hex(0), .bx0 = 10, .by0 = 20, .bx1 = 110, .by1 = 70};
+    fill_set_gradient(&it, GR_LINEAR, hex(0xffffff));
+    assert(it.grad == GR_LINEAR && arrlen(it.stops) == 2);
+    assert(fabsf(mat_ap(it.m, v2(-819.2f, 0)).x - 10) < 0.01f);
+    Color mid = gradient_sample(it.stops, 2, 0.5f);
+    assert(mid == hex(0x808080));
+    int stop = gradient_add_stop(&it);
+    assert(stop == 1 && it.stops[stop].c == mid && it.stops[stop].pos == 0.5f);
+    assert(gradient_move_stop(&it, stop, 1.1f) && it.stops[stop].pos == 1);
+    fill_set_gradient(&it, GR_RADIAL, hex(0));
+    assert(it.grad == GR_RADIAL && arrlen(it.stops) == 3 && it.stops[stop].c == mid);
+    assert(gradient_remove_stop(&it, stop) && !gradient_remove_stop(&it, 0));
+    fill_set_gradient(&it, GR_NONE, 0);
+    assert(!it.grad && !it.stops && it.color == hex(0));
+    item_free(&it);
+}
+
 int main(void) {
     test_timeline_timing();
     puts("PASS: timeline edits mark dirty and undo/redo as one gesture");
+    test_gradient();
+    puts("PASS: gradient defaults, sampling, stop edits and type change");
     test_xfl_import();
     puts("PASS: XFL opens by bare and relative path and reports skipped audio");
     return 0;

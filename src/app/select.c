@@ -1029,15 +1029,16 @@ void select_delete(void) {
 bool select_recolor(Color c, int target, bool commit) {
     Drawing *dr = sel_drawing();
     if (!dr || !select_count() || st_cannot_edit()) return false;
-    bool lines = arrlen(SL.secs) > 0, fills = false;
+    bool lines = arrlen(SL.secs) > 0, fills = false, flat_fills = false;
     for (ptrdiff_t k = 0; k < arrlen(SL.idx); k++) {
         Item *it = &dr->items[SL.idx[k]];
         if (it->erase) continue;
         lines |= it->kind == IT_STROKE;
         fills |= it->kind == IT_FILL;
+        flat_fills |= it->kind == IT_FILL && !it->grad;
     }
-    if (!lines && !fills) return false;
-    bool to_lines = !fills || target == 1, to_fills = !lines || target == 0;
+    bool to_lines = lines && (!fills || target == 1), to_fills = flat_fills && (!lines || target == 0);
+    if (!to_lines && !to_fills) return false;
     if (commit) app_commit();
     materialize();
     dr = sel_drawing();
@@ -1045,7 +1046,7 @@ bool select_recolor(Color c, int target, bool commit) {
         Item *it = &dr->items[SL.idx[k]];
         if (it->erase) continue;
         if (it->kind == IT_STROKE && to_lines) it->color = c;
-        if (it->kind == IT_FILL && to_fills) { it->color = c; it->grad = 0; it->sym = 0; arrfree(it->stops); }
+        if (it->kind == IT_FILL && to_fills && !it->grad) { it->color = c; it->grad = 0; it->sym = 0; arrfree(it->stops); }
     }
     doc_touch(app.doc);
     return true;

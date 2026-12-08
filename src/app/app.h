@@ -128,6 +128,7 @@ typedef struct {
     Color swatches[40]; int nswatches;
     // playback
     bool playing; double play_t;
+    bool scrub_audio;
     // layout
     Layout layout;
     int right_tab;

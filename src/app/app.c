@@ -341,7 +341,7 @@ static bool tab_pristine(int i) {
 void app_switch_tab(int i) {
     if (i < 0 || i >= arrlen(app.tabs)) return;
     if (i == app.tab && !app.home) return;
-    if (app.playing) app_play(false);
+    app_play(false);
     app.home = false;
     if (i == app.tab) return;
     tab_store();
@@ -350,7 +350,7 @@ void app_switch_tab(int i) {
 
 static void recovery_remove(Doc *d);
 static void close_now(int i) {
-    if (app.playing) app_play(false);
+    app_play(false);
     tab_store();
     DocTab *t = app.tabs[i];
     recovery_remove(t->doc);
@@ -375,7 +375,7 @@ static void close_now(int i) {
 }
 
 static void open_doc(Doc *d, bool reuse) {
-    if (app.playing) app_play(false);
+    app_play(false);
     app.home = false;
     tab_store();
     if (reuse && app.tab >= 0 && tab_pristine(app.tab)) {   // an opened file takes the untouched tab
@@ -712,6 +712,11 @@ static void menu_contents(int m) {
     case 5:
         if (ui_menu_item(app.playing ? "Stop" : "Play", act_keys(ACT_PLAY), true, false)) app_play(!app.playing);
         if (ui_menu_item("Loop Playback", act_keys(ACT_LOOP), true, d->loop_on)) d->loop_on = !d->loop_on;
+        if (ui_menu_item("Scrub Audio", NULL, true, app.scrub_audio)) {
+            app.scrub_audio = !app.scrub_audio;
+            if (!app.scrub_audio && !app.playing) audio_stop();
+            prefs_changed();
+        }
         ui_menu_sep();
         if (ui_menu_item("Previous Frame", act_keys(ACT_PREV), true, false)) app_step(-1);
         if (ui_menu_item("Next Frame", act_keys(ACT_NEXT), true, false)) app_step(1);
@@ -749,7 +754,7 @@ static void title_bar(Rect r) {
     x += mw + 9;
     font_draw(ui.dl, F_TITLE, x, r.y + 23, "vertexa", C_TX);
     ui_tooltip(ui_id("home"), home, "Start screen");
-    if (hr.clicked && !app.home) { if (app.playing) app_play(false); app.home = true; home_prepare(); }
+    if (hr.clicked && !app.home) { app_play(false); app.home = true; home_prepare(); }
     holes[nh++] = home;
     x = home.x + home.w + 6;
     static const char *menus[] = {"File", "Edit", "View", "Insert", "Modify", "Control", "Help"};

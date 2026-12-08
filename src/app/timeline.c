@@ -664,7 +664,13 @@ static void grid(Rect fr, int *rows, int nrows) {
             if (m.x < fr.x + 16) T.sx = MAX(0, T.sx - cw * 0.5f);
         }
         switch (T.drag) {
-        case DRAG_SCRUB: doc_tl(d)->frame = mf; if (app.playing) app_play(false); break;
+        case DRAG_SCRUB: {
+            bool moved = doc_tl(d)->frame != mf;
+            doc_tl(d)->frame = mf;
+            if (app.playing) app_play(false);
+            if (app.scrub_audio && (re.pressed || moved)) audio_scrub(d, mf);
+            break;
+        }
         case DRAG_END: {
             int new_len = MAX(1, (int)roundf((m.x - FX0 + T.sx) / cw));
             int loop_b = d->nedit ? d->loop_b : MIN(d->loop_b, new_len);
@@ -698,6 +704,10 @@ static void grid(Rect fr, int *rows, int nrows) {
             break;
         }
         }
+    }
+    if (re.pressed && !re.held && T.drag == DRAG_SCRUB) {
+        doc_tl(d)->frame = mf;
+        if (app.scrub_audio) audio_scrub(d, mf);
     }
     if (re.released) {
         if (T.drag == DRAG_MOVE) {

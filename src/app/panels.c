@@ -1180,6 +1180,109 @@ static bool swatch_row(float *y, Rect r, const char *label, UiId id, Color c) { 
     return re.clicked;
 }
 
+static void gradient_props(float *yy, Rect r, Item *it) {
+    Doc *d = app.doc;
+    static int stop;
+    static UiId undo_slider;
+    float y = *yy, fx = r.x + 108, fw = r.w - 124;
+    if (fw < 64 || st_cannot_edit()) return;
+    section(&y, r, "Fill");
+    static const char *kinds[] = {"Solid", "Linear gradient", "Radial gradient"};
+    prow(&y, r, "Type");
+    int kind = ui_dropdown(ui_id("gradient-type"), rect(fx, y, fw, 30), kinds, 3, it->grad);
+    if (kind != it->grad) {
+        Color second = col_alpha(app.fill, app.alpha);
+        if (second == it->color) second = col_mix(second, (col_rgb(second) > 0x7f7f7f ? hex(0) : hex(0xffffff)), 0.65f);
+        app_commit();
+        fill_set_gradient(it, (u8)kind, second);
+        stop = 0;
+        doc_touch(d);
+    }
+    y += 40;
+    if (!it->grad) { *yy = y; return; }
+
+    static const char *spreads[] = {"Pad", "Reflect", "Repeat"};
+    prow(&y, r, "Spread");
+    int spread = ui_dropdown(ui_id("gradient-spread"), rect(fx, y, fw, 30), spreads, 3, it->spread);
+    if (spread != it->spread) { app_commit(); it->spread = (u8)spread; doc_touch(d); }
+    y += 36;
+    if (!ui.in.down[0]) undo_slider = 0;
+    if (it->grad == GR_LINEAR) {
+        UiId angle_id = ui_id("gradient-angle");
+        float old = atan2f(it->m.b, it->m.a) * (180.0f / VX_PI), angle = old;
+        if (srow(&y, r, "Angle", angle_id, &angle, -180, 180, 1, 1, "%.0f deg") &&
+            (ui.active == angle_id || (ui.hot_next == angle_id && ui.in.wheel_y))) {
+            if (undo_slider != angle_id) app_commit();
+            Mat rotated = mat_mul(mat_rot((angle - old) * (VX_PI / 180.0f)), it->m);
+            rotated.tx = it->m.tx; rotated.ty = it->m.ty;
+            it->m = rotated;
+            doc_touch(d);
+            if (ui.in.down[0]) undo_slider = angle_id;
+        }
+    }
+    const int n = (int)arrlen(it->stops);
+    if (n <= 0) { *yy = y; return; }
+    stop = CLAMP(stop, 0, n - 1);
+    Rect ramp = rect(r.x + 20, y, r.w - 40, 18);
+    dl_checker(ui.dl, ramp, 6);
+    for (int i = 0; i < 80; i++) {
+        float x0 = floorf(ramp.w * i / 80), x1 = floorf(ramp.w * (i + 1) / 80);
+        if (x1 > x0) dl_rect(ui.dl, rect(ramp.x + x0, ramp.y, x1 - x0, ramp.h),
+                             gradient_sample(it->stops, n, (i + 0.5f) / 80));
+    }
+    for (int i = 0; i < n; i++) {
+        float x = ramp.x + ramp.w * clampf(it->stops[i].pos, 0, 1);
+        Rect mark = rect(x - 6, y + 18, 12, 14);
+        UiId id = ui_idi("gradient-stop", i);
+        UiResp re = ui_interact(id, mark);
+        if (re.clicked) stop = i;
+        dl_rrect(ui.dl, rect_inset(mark, 1, 2), 3, it->stops[i].c);
+        dl_rrect_border(ui.dl, mark, 3, 1, i == stop || re.hover ? C_TX : C_LINE2);
+    }
+    y += 36;
+    const float btnw = (ramp.w - 18) / 4;
+    if (ui_chip("<", rect(ramp.x, y, btnw, 24), false)) stop = (stop + n - 1) % n;
+    if (ui_chip(">", rect(ramp.x + btnw + 6, y, btnw, 24), false)) stop = (stop + 1) % n;
+    if (n < 32 && ui_chip("+", rect(ramp.x + (btnw + 6) * 2, y, btnw, 24), false)) {
+        app_commit();
+        int at = gradient_add_stop(it);
+        if (at >= 0) { stop = at; doc_touch(d); }
+    }
+    if (n > 2 && ui_chip("-", rect(ramp.x + (btnw + 6) * 3, y, btnw, 24), false)) {
+        app_commit();
+        if (gradient_remove_stop(it, stop)) { stop = MIN(stop, (int)arrlen(it->stops) - 1); doc_touch(d); }
+    }
+    y += 30;
+
+    UiId pid = ui_id("gradient-stop-position"), aid = ui_id("gradient-stop-alpha");
+    // Selecting a stop doesn't change the fill. The swatch applies the current Fill colour.
+    if (swatch_row(&y, r, "Stop color", ui_id("gradient-stop-color"), it->stops[stop].c)) {
+        Color c = col_alpha(app.fill, app.alpha);
+        if (it->stops[stop].c != c) { app_commit(); it->stops[stop].c = c; doc_touch(d); }
+    }
+    float pos = it->stops[stop].pos, alpha = (it->stops[stop].c >> 24) / 255.0f;
+    if (srow(&y, r, "Position", pid, &pos, 0, 1, 0.01f, 100, "%.0f%%") && (ui.active == pid || (ui.hot_next == pid && ui.in.wheel_y))) {
+        float lo = stop ? it->stops[stop - 1].pos : 0;
+        float hi = stop + 1 < arrlen(it->stops) ? it->stops[stop + 1].pos : 1;
+        pos = clampf(pos, lo, hi);
+        if (pos != it->stops[stop].pos) {
+            if (undo_slider != pid) app_commit();
+            if (gradient_move_stop(it, stop, pos)) doc_touch(d);
+            if (ui.in.down[0]) undo_slider = pid;
+        }
+    }
+    if (srow(&y, r, "Opacity", aid, &alpha, 0, 1, 0.01f, 100, "%.0f%%") && (ui.active == aid || (ui.hot_next == aid && ui.in.wheel_y))) {
+        Color c = col_a(it->stops[stop].c, (u8)roundf(alpha * 255));
+        if (c != it->stops[stop].c) {
+            if (undo_slider != aid) app_commit();
+            it->stops[stop].c = c;
+            doc_touch(d);
+            if (ui.in.down[0]) undo_slider = aid;
+        }
+    }
+    *yy = y + 10;
+}
+
 // Animate's colour effect and filters of a symbol instance
 static void instance_effects(float *yy, Rect r, Item *it) {
     Doc *d = app.doc;
@@ -1291,6 +1394,7 @@ static void props_tab(Rect r) {
     dl_push_clip(ui.dl, view);
     float y = r.y + 16 - scroll, fx = r.x + 16 + 92, fw = r.w - 32 - 92;
     Item *it = select_count() == 1 ? select_first() : NULL;
+    if (it && it->kind == IT_FILL && !it->erase && !it->sym) gradient_props(&y, r, it);
     if (it && it->kind == IT_BITMAP && bitmap_get(it->sym)) {
         Bitmap *bm = bitmap_get(it->sym);
         char t[96]; snprintf(t, sizeof(t), "%s, %d \xC3\x97 %d image", bm->name, bm->w, bm->h);
