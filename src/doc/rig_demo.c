@@ -70,6 +70,12 @@ Doc *rig_demo_doc(void) {
     int lock = rig_add_bone(d, head, v2(466, 217), v2(525, 347));
     int shoulder = rig_add_bone(d, body, v2(454, 396), v2(506, 442));
     int wrist = rig_add_bone(d, shoulder, v2(506, 442), v2(553, 382));
+    snprintf(d->bones[body-1].name,sizeof(d->bones[body-1].name),"Torso");
+    snprintf(d->bones[head-1].name,sizeof(d->bones[head-1].name),"Head");
+    snprintf(d->bones[lock-1].name,sizeof(d->bones[lock-1].name),"Hair");
+    snprintf(d->bones[shoulder-1].name,sizeof(d->bones[shoulder-1].name),"Upper arm");
+    snprintf(d->bones[wrist-1].name,sizeof(d->bones[wrist-1].name),"Forearm");
+
 
     Drawing *a = part(d, "Hair - behind", head);
     POLY(a, ink, {230,228},{256,150},{316,118},{412,123},{479,168},{501,280},{480,424},{426,364},{361,393},{302,388},{242,430},{254,317});
@@ -87,6 +93,9 @@ Doc *rig_demo_doc(void) {
     a = part(d, "Sleeve - upper arm", shoulder);
     POLY(a, ink, {439,375},{460,375},{518,422},{527,449},{501,468},{479,449},{432,413});
     POLY(a, shirt, {439,385},{459,383},{512,427},{517,448},{499,459},{485,442},{440,407});
+    Warp *sleeve=warp_add(d,d->scene.active,rect(425,368,113,106));
+    sleeve->corrective = (WarpCorrective){.driver=wrist,.angle=.50f,
+        .offset={{0,0},{0,0},{0,0},{0,0},{0,0},{3,-3},{0,0},{3,0},{8,-7}}};
     a = part(d, "Forearm", wrist);
     POLY(a, ink, {486,431},{530,385},{563,402},{525,461},{507,469},{488,451});
     POLY(a, shirt, {492,436},{530,396},{551,414},{520,455},{508,461},{496,451});
@@ -158,6 +167,17 @@ Doc *rig_demo_doc(void) {
     rig_put_key(d, wrist, (RigKey){.frame=23,.angle=0.20f});
     rig_put_key(d, wrist, (RigKey){.frame=35,.angle=-0.23f});
     for (int i = 1; i <= 5; i++) rig_put_key(d, i, (RigKey){.frame=48});
+    // Reach to a fixed point, lean away leaving the wrist planted, and
+    // release back into the authored pose track without a pop at release.
+    rig_put_key(d, body, (RigKey){.frame=35,.angle=-.07f,.offset={-18,3}});
+    RigMatrix pose[RIG_MAX_BONES+1];
+    rig_evaluate(d,24,pose);
+    V2 target=mat_ap(pose[wrist].posed,v2(d->bones[wrist-1].length,0));
+    rig_target_put(d,wrist,(RigTargetKey){.frame=24,.position=target,.enabled=true,.flip=true});
+    rig_evaluate(d,43,pose);
+    rig_put_key(d,shoulder,(RigKey){.frame=43,.angle=rig_pose_angle(d,shoulder,pose)});
+    rig_put_key(d,wrist,(RigKey){.frame=43,.angle=rig_pose_angle(d,wrist,pose)});
+    rig_target_put(d,wrist,(RigTargetKey){.frame=43,.position=target});
     d->scene.frame = 1;
     return d;
 }

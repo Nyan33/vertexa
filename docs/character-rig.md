@@ -65,3 +65,19 @@ Vertexa's Warp is a small editable control grid inspired by [Cubism's Warp Defor
 In **Help → Character Rig Demo**, choose the **Loose side lock** layer and scrub frames **18** and **32** with Warp active. The hair bends one way and then the other as its bone rotates.
 
 This initial implementation has one 3×3 grid per drawable scene layer. It does not import Cubism projects, nest grids, or drive deformations from Cubism-style parameters. It composites the warped layer at the current rendering resolution, so zoom out when editing near the viewport edge; art outside the render area is not available as a warp source. Documents with a grid use .vxa format **8**. Without a grid, formats 6/7 are unchanged.
+
+## Persistent IK target
+
+The original **IK Pose** drag still writes ordinary bone keys when no target is active. To plant a hand or foot, select the lower bone of its two-bone chain in **M → IK Pose** and choose **Pin current tip**. A purple diamond appears in scene space. Move the body and scrub: the solver keeps the tip at the same spot even between animation keys, as long as it is in reach. Drag the diamond to animate the target itself; use **Key held position** before moving it at a later frame if you want it to stay put up to that frame. **Flip bend** changes the elbow/knee side. **Release to FK** returns control to the regular pose keys at the current frame. Author a matching FK key there if you need a seamless release.
+
+Separate chains can have separate targets, but two chains cannot share a bone. The constraint locks position, not the wrist/ankle's rotation.
+
+## Bone-driven Warp correction
+
+A correction is a second set of grid offsets driven by the angle of a chosen bone, not by time. It layers on top of any ordinary Warp animation. Starting from the rest angle, it ramps toward the authored correction at the signed capture angle. It also responds to an angle produced by a live IK target. This lets a sleeve change shape automatically when an elbow bends without drawing a fix on every frame. Graphic-symbol drawing swaps are unchanged.
+
+To author one, make or select a Warp grid on the artwork layer. In **M → Pose** or **IK Pose**, select the driver bone and scrub to a bent pose. Return to **Warp**, switch from **Editing: Timeline shape** to **Editing: Bone correction**, then choose **Capture selected bone angle**. Drag the pink handles to sculpt the bend. The neutral pose stays untouched. This version supports one signed correction per layer, not a series of actions for both directions.
+
+In the Mika demo, try frames **24–42**: the torso shifts but the wrist stays at its scene-space target. Select **Sleeve - upper arm** to see how its grid follows the forearm angle. At frame **43**, the arm returns to its normal pose track. The hair demo is unchanged.
+
+Target tracks and active bone-driven corrections use .vxa format **9**. Projects without them still save as v6, v7, or v8 as before.

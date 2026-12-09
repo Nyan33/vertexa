@@ -739,7 +739,7 @@ static bool has_erase(Drawing *dr) {
     return false;
 }
 
-static void render_layer(Frame *F, Doc *d, Layer *l, int frame, Mat m, float alpha, Color tint, int depth, bool scene_layer) {
+static void render_layer(Frame *F, Doc *d, Layer *l, int frame, Mat m, float alpha, Color tint, int depth, bool scene_layer, const RigMatrix *rig) {
     int ki = doc_key_index_for(l, frame);
     if (ki < 0 || frame > l->len) return;
     Key *k = &l->keys[ki];
@@ -754,7 +754,7 @@ static void render_layer(Frame *F, Doc *d, Layer *l, int frame, Mat m, float alp
     bool iso = !tint && (op < 0.999f || l->blend != BLEND_NORMAL || has_erase(dr)) && frame_push(F);
     float a = iso ? 1 : alpha * op;
     const Warp *w = scene_layer && (!F->rig_rest || R_export) ? warp_find(d,l->id) : NULL;
-    WarpKey warp = warp_at(w, frame);
+    WarpKey warp = warp_evaluate(d, w, frame, rig);
     bool warped = w && warp_max_offset(&warp) > .001f && frame_push(F);
     bool done = false;
     if (k->tw == TW_CLASSIC && next && frame > k->f) {
@@ -809,11 +809,11 @@ static void render_masked(Frame *F, Doc *d, Timeline *t, Layer *mask, int frame,
     bool group = !tint && frame_push(F);
     for (ptrdiff_t li = arrlen(t->layers) - 1; li >= 0; li--) {
         Layer *l = &t->layers[li];
-        if (l->parent == mask->id && l->type != LT_MASK && !layer_skipped(t, l)) render_layer(F, d, l, frame, layer_rig_matrix(t, l, m, rig, bones), alpha, tint, depth, t == &d->scene);
+        if (l->parent == mask->id && l->type != LT_MASK && !layer_skipped(t, l)) render_layer(F, d, l, frame, layer_rig_matrix(t, l, m, rig, bones), alpha, tint, depth, t == &d->scene, rig);
     }
     if (!group) return;
     if (frame_push(F)) {
-        render_layer(F, d, mask, frame, layer_rig_matrix(t, mask, m, rig, bones), 1, hex(0xffffff), depth, t == &d->scene);   // coverage only: every shape opaque white
+        render_layer(F, d, mask, frame, layer_rig_matrix(t, mask, m, rig, bones), 1, hex(0xffffff), depth, t == &d->scene, rig);   // coverage only: every shape opaque white
         frame_pop(F, BLEND_ALPHA, 1);
     }
     frame_pop(F, BLEND_NORMAL, 1);
@@ -831,7 +831,7 @@ void render_timeline(Frame *F, Doc *d, Timeline *t, int frame, Mat m, float alph
         if (p && p->type == LT_MASK && !p->hidden && !layer_skipped(t, p)) continue;   // drawn with its mask
         if (l->type == LT_MASK && !l->hidden) { if (!layer_skipped(t, l)) render_masked(F, d, t, l, frame, m, alpha, tint, depth, rig, bones); continue; }
         if (layer_skipped(t, l) || l->type == LT_MASK) continue;
-        render_layer(F, d, l, frame, layer_rig_matrix(t, l, m, rig, bones), alpha, tint, depth, t == &d->scene);
+        render_layer(F, d, l, frame, layer_rig_matrix(t, l, m, rig, bones), alpha, tint, depth, t == &d->scene, rig);
     }
 }
 

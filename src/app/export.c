@@ -166,7 +166,7 @@ bool export_clip_bounds(Doc *d, const ClipSrc *cs, int n, float b[4]) {
                     int bone = rig_layer_bone(t, l, (int)arrlen(d->bones));
                     float box[] = {1e30f, 1e30f, -1e30f, -1e30f};
                     if (drawing_bounds(d, &d->drawings[k->d], f - k->f, pose[bone].delta, box, 0)) {
-                        WarpKey warp = warp_at(warp_find(d,l->id),f);
+                        WarpKey warp = warp_evaluate(d,warp_find(d,l->id),f,pose);
                         float pad = warp_max_offset(&warp);
                         b[0]=MIN(b[0],box[0]-pad); b[1]=MIN(b[1],box[1]-pad);
                         b[2]=MAX(b[2],box[2]+pad); b[3]=MAX(b[3],box[3]+pad);

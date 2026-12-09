@@ -146,7 +146,7 @@ void context_bar(Rect r) {
         cx_ += 349;
         c_hint(app.rig_mode == RIG_ADD ? "Drag a bone. Shift adds a root." :
                app.rig_mode == RIG_POSE ? "Drag to rotate. Alt: translate. Shift: snap." :
-               app.rig_mode == RIG_IK ? "Drag a child bone to place its tip. Shift flips the bend." :
+               app.rig_mode == RIG_IK ? "Drag a lower bone to pose it, or pin its tip in the Rig panel." :
                app.rig_mode == RIG_WARP ? "Select an art layer, then drag a grid point to key the warp." :
                "Drag a joint or tip to edit rest pose; bind layers in the Rig panel.");
         break;

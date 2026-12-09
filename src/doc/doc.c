@@ -267,7 +267,10 @@ void doc_free(Doc *d) {
     }
     arrfree(d->drawings);
     arrfree(d->bitmaps);
-    for (ptrdiff_t i = 0; i < arrlen(d->bones); i++) arrfree(d->bones[i].keys);
+    for (ptrdiff_t i = 0; i < arrlen(d->bones); i++) {
+        arrfree(d->bones[i].keys);
+        arrfree(d->bones[i].targets);
+    }
     arrfree(d->bones);
     for (int i = 0; i < arrlen(d->warps); i++) arrfree(d->warps[i].keys);
     arrfree(d->warps);
@@ -286,6 +289,10 @@ Doc *doc_clone(const Doc *src) {
         if (arrlen(src->bones[i].keys))
             memcpy(arraddnptr(b.keys, arrlen(src->bones[i].keys)), src->bones[i].keys,
                    sizeof(RigKey) * arrlen(src->bones[i].keys));
+        b.targets = NULL;
+        if (arrlen(src->bones[i].targets))
+            memcpy(arraddnptr(b.targets, arrlen(src->bones[i].targets)), src->bones[i].targets,
+                   sizeof(RigTargetKey) * arrlen(src->bones[i].targets));
         arrput(d->bones, b);
     }
     d->warps = NULL;
@@ -386,6 +393,37 @@ WarpKey warp_at(const Warp *w, int frame) {
     a.frame = frame;
     return a;
 }
+/* Drivers read the evaluated local angle, not raw FK keys. The parent
+   rotation cancels, including when a live constraint poses either bone. */
+float rig_pose_angle(const Doc *d, int bone, const RigMatrix *pose) {
+    if (!pose || bone <= 0 || bone > arrlen(d->bones)) return 0;
+    int parent = d->bones[bone - 1].parent;
+    if (parent < 0 || parent >= bone) return 0;
+    Mat child = pose[bone].posed, par = pose[parent].posed;
+    return remainderf(atan2f(child.b, child.a) - atan2f(par.b, par.a) - d->bones[bone - 1].angle, 2 * VX_PI);
+}
+float warp_corrective_weight(const Doc *d, const Warp *w, const RigMatrix *pose) {
+    if (!w || !pose || !w->corrective.driver || fabsf(w->corrective.angle) < .001f) return 0;
+    return CLAMP(rig_pose_angle(d, w->corrective.driver, pose) / w->corrective.angle, 0.f, 1.f);
+}
+WarpKey warp_evaluate(const Doc *d, const Warp *w, int frame, const RigMatrix *pose) {
+    WarpKey k = warp_at(w, frame);
+    float t = warp_corrective_weight(d, w, pose);
+    if (t > 0) for (int i = 0; i < WARP_POINTS; i++) {
+        k.offset[i].x += t * w->corrective.offset[i].x;
+        k.offset[i].y += t * w->corrective.offset[i].y;
+    }
+    return k;
+}
+bool warp_set_corrective(Doc *d, Warp *w, WarpCorrective c) {
+    if (!w || c.driver < 0 || c.driver > arrlen(d->bones) || !isfinite(c.angle) ||
+        (c.driver && (fabsf(c.angle) < .001f || fabsf(c.angle) > VX_PI))) return false;
+    for (int i = 0; i < WARP_POINTS; i++) if (!isfinite(c.offset[i].x) || !isfinite(c.offset[i].y) ||
+        fabsf(c.offset[i].x) > 1e6f || fabsf(c.offset[i].y) > 1e6f) return false;
+    w->corrective = c.driver ? c : (WarpCorrective){0};
+    doc_touch(d);
+    return true;
+}
 V2 warp_node(const Warp *w, int i) {
     return v2(w->box.x + w->box.w * (i % WARP_SIDE) * .5f,
               w->box.y + w->box.h * (i / WARP_SIDE) * .5f);
@@ -472,12 +510,109 @@ bool rig_remove_key(Doc *d, int bone, int frame) {
     return true;
 }
 
-void rig_evaluate(const Doc *d, int frame, RigMatrix *out) {
-    out[0] = (RigMatrix){mat_id(), mat_id(), mat_id()};
+static int rig_target_index(const RigBone *b, int frame) {
+    int lo = 0, hi = (int)arrlen(b->targets);
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (b->targets[mid].frame < frame) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+RigTargetKey rig_target_at(const RigBone *b, int frame) {
+    RigTargetKey k = {.frame = frame};
+    if (!b || frame <= 0) return k;
+    int i = rig_target_index(b, frame);
+    const RigTargetKey *next = i < arrlen(b->targets) ? &b->targets[i] : NULL;
+    if (next && next->frame == frame) return *next;
+    if (!i) return k;
+    k = b->targets[i - 1];
+    // Enable and bend direction are stepped. In particular a release key never
+    // moves a held target before its own frame.
+    if (k.enabled && next && next->enabled) {
+        float t = (frame - k.frame) / (float)(next->frame - k.frame);
+        k.position.x = lerpf(k.position.x, next->position.x, t);
+        k.position.y = lerpf(k.position.y, next->position.y, t);
+    }
+    k.frame = frame;
+    return k;
+}
+
+bool rig_target_has_key(const RigBone *b, int frame) {
+    if (!b) return false;
+    int i = rig_target_index(b, frame);
+    return i < arrlen(b->targets) && b->targets[i].frame == frame;
+}
+
+bool rig_target_can_bind(const Doc *d, int lower) {
+    if (lower <= 0 || lower > arrlen(d->bones)) return false;
+    int upper = d->bones[lower - 1].parent;
+    if (upper <= 0 || upper >= lower) return false;
     for (int i = 1; i <= arrlen(d->bones); i++) {
+        if (i == lower || !arrlen(d->bones[i - 1].targets)) continue;
+        int other = d->bones[i - 1].parent;
+        if (i == upper || other == upper || other == lower) return false;
+    }
+    return true;
+}
+
+bool rig_target_put(Doc *d, int lower, RigTargetKey k) {
+    if (!rig_target_can_bind(d, lower) || k.frame < 1 || k.frame > RIG_MAX_KEYS ||
+        !isfinite(k.position.x) || !isfinite(k.position.y) ||
+        fabsf(k.position.x) > 1e6f || fabsf(k.position.y) > 1e6f) return false;
+    RigBone *b = &d->bones[lower - 1];
+    int i = rig_target_index(b, k.frame);
+    if (i < arrlen(b->targets) && b->targets[i].frame == k.frame) b->targets[i] = k;
+    else arrins(b->targets, i, k);
+    doc_touch(d);
+    return true;
+}
+
+bool rig_target_remove(Doc *d, int lower, int frame) {
+    if (lower <= 0 || lower > arrlen(d->bones)) return false;
+    RigBone *b = &d->bones[lower - 1];
+    if (!rig_target_has_key(b, frame)) return false;
+    arrdel(b->targets, rig_target_index(b, frame));
+    doc_touch(d);
+    return true;
+}
+
+static bool rig_ik_setup(const Doc *d, int lower, Mat parent_pose, RigKey ka, RigKey kb, RigIK *ik) {
+    const RigBone *b = &d->bones[lower - 1];
+    const RigBone *a = &d->bones[b->parent - 1];
+    V2 v = v2(b->origin.x + kb.offset.x, b->origin.y + kb.offset.y);
+    if (hypotf(v.x, v.y) < .01f || b->length < .01f) return false;
+    float bend = remainderf(b->angle + kb.angle - atan2f(v.y, v.x), 2 * VX_PI);
+    Mat inv = mat_mul(mat_tr(-a->origin.x - ka.offset.x, -a->origin.y - ka.offset.y), mat_inv(parent_pose));
+    *ik = (RigIK){b->parent, lower, ka, kb, v, inv, a->angle, b->angle, b->length, bend < -1e-5f ? -1 : 1};
+    return true;
+}
+
+void rig_evaluate(const Doc *d, int frame, RigMatrix *out) {
+    int n = (int)arrlen(d->bones);
+    int target_for[RIG_MAX_BONES + 1] = {0};
+    RigKey local[RIG_MAX_BONES + 1] = {0};
+    for (int i = 1; frame > 0 && i <= n; i++) {
+        const RigBone *b = &d->bones[i - 1];
+        local[i] = rig_key_at(b, frame);
+        if (b->parent > 0 && b->parent < i && rig_target_at(b, frame).enabled)
+            target_for[b->parent] = i;
+    }
+    out[0] = (RigMatrix){mat_id(), mat_id(), mat_id()};
+    for (int i = 1; i <= n; i++) {
         const RigBone *b = &d->bones[i - 1];
         const RigMatrix *parent = &out[b->parent >= 0 && b->parent < i ? b->parent : 0];
-        RigKey key = frame > 0 ? rig_key_at(b, frame) : (RigKey){0};
+        int lower = target_for[i];
+        if (lower) {
+            RigIK ik;
+            RigTargetKey t = rig_target_at(&d->bones[lower - 1], frame);
+            if (rig_ik_setup(d, lower, parent->posed, local[i], local[lower], &ik)) {
+                ik.bend = 1; // Bend is explicit; underlying FK cannot flip the target path.
+                rig_ik_solve(&ik, t.position, t.flip, &local[i], &local[lower]);
+            }
+        }
+        RigKey key = local[i];
         Mat rest = mat_mul(parent->rest, rig_bone_matrix(b->origin, b->angle));
         Mat posed = mat_mul(parent->posed, rig_bone_matrix(v2(b->origin.x + key.offset.x, b->origin.y + key.offset.y), b->angle + key.angle));
         out[i] = (RigMatrix){rest, posed, mat_mul(posed, mat_inv(rest))};
@@ -509,13 +644,7 @@ bool rig_ik_init(const Doc *d, int bone, int frame, RigIK *ik) {
     const RigBone *a = &d->bones[b->parent - 1];
     RigMatrix pose[RIG_MAX_BONES + 1];
     rig_evaluate(d, frame, pose);
-    RigKey ka = rig_key_at(a, frame), kb = rig_key_at(b, frame);
-    V2 v = v2(b->origin.x + kb.offset.x, b->origin.y + kb.offset.y);
-    if (hypotf(v.x, v.y) < .01f || b->length < .01f) return false;
-    float bend = remainderf(b->angle + kb.angle - atan2f(v.y, v.x), 2 * VX_PI);
-    *ik = (RigIK){b->parent, bone, ka, kb, v, mat_inv(pose[a->parent].posed), a->angle, b->angle, b->length, bend < -1e-5f ? -1 : 1};
-    ik->space = mat_mul(mat_tr(-a->origin.x - ka.offset.x, -a->origin.y - ka.offset.y), ik->space);
-    return true;
+    return rig_ik_setup(d, bone, pose[a->parent].posed, rig_key_at(a, frame), rig_key_at(b, frame), ik);
 }
 
 bool rig_ik_solve(const RigIK *ik, V2 target, bool flip, RigKey *a, RigKey *b) {
@@ -564,7 +693,7 @@ bool rig_adjust_rest(Doc *d, int bone, V2 at, bool tip) {
 bool rig_can_reparent(const Doc *d, int bone, int parent) {
     int n = (int)arrlen(d->bones);
     if (bone < 1 || bone > n || parent < 0 || parent > n || d->bones[bone - 1].parent == parent) return false;
-    for (int i = 0; i < n; i++) if (arrlen(d->bones[i].keys)) return false;
+    for (int i = 0; i < n; i++) if (arrlen(d->bones[i].keys) || arrlen(d->bones[i].targets)) return false;
     for (int p = parent; p; p = d->bones[p-1].parent) if (p == bone) return false;
     return true;
 }
@@ -593,6 +722,10 @@ int rig_reparent(Doc *d, int bone, int parent) {
         int *binding = &d->scene.layers[i].rig_bone;
         if (*binding > 0 && *binding <= n) *binding = map[*binding];
     }
+    for (int i = 0; i < arrlen(d->warps); i++) {
+        int *driver = &d->warps[i].corrective.driver;
+        if (*driver > 0 && *driver <= n) *driver = map[*driver];
+    }
     doc_touch(d);
     return map[bone];
 }
@@ -601,12 +734,18 @@ bool rig_delete_bone(Doc *d, int bone) {
     if (bone < 1 || bone > arrlen(d->bones)) return false;
     for (int i = 0; i < arrlen(d->bones); i++) if (d->bones[i].parent == bone) return false;
     arrfree(d->bones[bone - 1].keys);
+    arrfree(d->bones[bone - 1].targets);
     arrdel(d->bones, bone - 1);
     for (int i = 0; i < arrlen(d->bones); i++) if (d->bones[i].parent > bone) d->bones[i].parent--;
     for (int i = 0; i < arrlen(d->scene.layers); i++) {
         int *binding = &d->scene.layers[i].rig_bone;
         if (*binding == bone) *binding = 0;
         else if (*binding > bone) --*binding;
+    }
+    for (int i = 0; i < arrlen(d->warps); i++) {
+        WarpCorrective *c = &d->warps[i].corrective;
+        if (c->driver == bone) *c = (WarpCorrective){0};
+        else if (c->driver > bone) c->driver--;
     }
     doc_touch(d);
     return true;

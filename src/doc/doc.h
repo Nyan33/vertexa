@@ -130,12 +130,14 @@ typedef struct { int format; char id[48]; float scale, pos[2]; ExportClip *clips
 
 enum { RIG_MAX_BONES = 96, RIG_MAX_KEYS = 100000 };
 typedef struct { int frame; float angle; V2 offset; } RigKey;
-typedef struct { char name[48]; int parent; V2 origin; float angle, length; RigKey *keys; } RigBone;
+typedef struct { int frame; V2 position; bool enabled, flip; } RigTargetKey;
+typedef struct { char name[48]; int parent; V2 origin; float angle, length; RigKey *keys; RigTargetKey *targets; } RigBone;
 typedef struct { Mat rest, posed, delta; } RigMatrix;
 typedef struct { int upper, lower; RigKey a, b; V2 joint; Mat space; float rest_a, rest_b, length, bend; } RigIK;
 enum { WARP_SIDE = 3, WARP_POINTS = 9, WARP_MAX_LAYERS = 128, WARP_MAX_KEYS = 4096 };
 typedef struct { int frame; V2 offset[WARP_POINTS]; } WarpKey;
-typedef struct { int layer; Rect box; WarpKey *keys; } Warp;
+typedef struct { int driver; float angle; V2 offset[WARP_POINTS]; } WarpCorrective;
+typedef struct { int layer; Rect box; WarpKey *keys; WarpCorrective corrective; } Warp;
 
 typedef struct Doc {
     char name[64];
@@ -171,6 +173,10 @@ bool warp_has_key(const Warp *w, int frame);
 bool warp_put_key(Doc *d, Warp *w, WarpKey k);
 bool warp_delete_key(Doc *d, Warp *w, int frame);
 WarpKey warp_at(const Warp *w, int frame);
+float rig_pose_angle(const Doc *d, int bone, const RigMatrix *pose);
+float warp_corrective_weight(const Doc *d, const Warp *w, const RigMatrix *pose);
+WarpKey warp_evaluate(const Doc *d, const Warp *w, int frame, const RigMatrix *pose);
+bool warp_set_corrective(Doc *d, Warp *w, WarpCorrective c);
 V2 warp_node(const Warp *w, int i);
 V2 warp_point(const Warp *w, const WarpKey *k, V2 p);
 float warp_max_offset(const WarpKey *k);
@@ -185,6 +191,11 @@ RigKey rig_key_at(const RigBone *b, int frame);
 bool rig_has_key(const RigBone *b, int frame);
 bool rig_put_key(Doc *d, int bone, RigKey k);
 bool rig_remove_key(Doc *d, int bone, int frame);
+bool rig_target_can_bind(const Doc *d, int lower);
+bool rig_target_put(Doc *d, int lower, RigTargetKey k);
+bool rig_target_remove(Doc *d, int lower, int frame);
+bool rig_target_has_key(const RigBone *b, int frame);
+RigTargetKey rig_target_at(const RigBone *b, int frame);
 void rig_evaluate(const Doc *d, int frame, RigMatrix *out);
 int rig_layer_bone(Timeline *t, const Layer *l, int count);
 void doc_touch(Doc *d);

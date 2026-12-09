@@ -6,7 +6,8 @@
 static struct {
     Doc *owner;
     int mode, bone, frame, parent;
-    bool add, drag, translate, changed, tip;
+    bool add, drag, translate, changed, tip, target_drag;
+    RigTargetKey target;
     RigIK ik;
     float scroll, content;
     V2 start, end, pivot;
@@ -21,18 +22,22 @@ static struct {
     V2 start, end;
     Mat inv;
     WarpKey initial;
+    bool corrective_tab;
+    float edit_weight;
+    WarpCorrective corrective_initial;
 } W;
 
 static void warp_gesture(UiResp *re);
 static void warp_overlay(void);
 static void warp_panel(Rect r);
 
-void rig_cancel(void) { G.add = G.drag = W.drag = W.create = false; }
+void rig_cancel(void) { G.add = G.drag = G.target_drag = W.drag = W.create = false; }
 
 static void sync_doc(Doc *d) {
     if (G.owner != d) {
         G.owner = d;
         G.scroll = G.content = 0;
+        W.corrective_tab = false;
         app.rig_selected = 0;
         rig_cancel();
     }
@@ -54,6 +59,37 @@ static int pick_bone(Doc *d, const RigMatrix *pose, V2 screen) {
     return hit;
 }
 
+static int pick_target(Doc *d, int frame, V2 screen) {
+    float min = 10;
+    int hit = 0;
+    for (int i = 1; i <= arrlen(d->bones); i++) {
+        RigTargetKey t = rig_target_at(&d->bones[i - 1], frame);
+        if (!t.enabled) continue;
+        V2 at = st_screen(t.position);
+        float dist = hypotf(at.x - screen.x, at.y - screen.y);
+        if (dist < min) { min = dist; hit = i; }
+    }
+    return hit;
+}
+
+static RigTargetKey target_at_tip(Doc *d, int lower, int frame) {
+    RigMatrix pose[RIG_MAX_BONES + 1];
+    rig_evaluate(d, frame, pose);
+    const RigBone *b = &d->bones[lower - 1];
+    Mat lo = pose[lower].posed, up = pose[b->parent].posed;
+    float cross = (lo.tx - up.tx) * lo.b - (lo.ty - up.ty) * lo.a;
+    return (RigTargetKey){.frame=frame, .position=mat_ap(lo, v2(b->length, 0)),
+                          .enabled=true, .flip=cross < -1e-5f};
+}
+
+static bool target_owns_bone(Doc *d, int bone, int frame) {
+    for (int i = 1; i <= arrlen(d->bones); i++) {
+        const RigBone *b = &d->bones[i - 1];
+        if ((i == bone || b->parent == bone) && rig_target_at(b, frame).enabled) return true;
+    }
+    return false;
+}
+
 void rig_tool(UiResp *re) {
     Doc *d = app.doc;
     sync_doc(d);
@@ -61,7 +97,7 @@ void rig_tool(UiResp *re) {
     if (app.rig_mode == RIG_WARP) { G.drag = G.add = false; warp_gesture(re); return; }
     W.drag = W.create = false;
     if (ui.in.key_pressed[SAPP_KEYCODE_ESCAPE] || (G.mode != app.rig_mode && !re->pressed)) rig_cancel();
-    if (re->hover || G.add || G.drag) ui_cursor(SAPP_MOUSECURSOR_CROSSHAIR);
+    if (re->hover || G.add || G.drag || G.target_drag) ui_cursor(SAPP_MOUSECURSOR_CROSSHAIR);
     if (re->pressed) {
         rig_cancel();
         if (app.playing) app_play(false);
@@ -75,7 +111,8 @@ void rig_tool(UiResp *re) {
             RigMatrix pose[RIG_MAX_BONES + 1];
             int frame = pose_mode(G.mode) ? G.frame : 0;
             rig_evaluate(d, frame, pose);
-            int hit = pick_bone(d, pose, ui.press_pos);
+            int hit = G.mode == RIG_IK ? pick_target(d, frame, ui.press_pos) : 0;
+            if (!hit) hit = pick_bone(d, pose, ui.press_pos);
             // At a shared joint the selected bone's handle wins.
             if (G.mode == RIG_SELECT && app.rig_selected) {
                 int b = app.rig_selected;
@@ -95,10 +132,18 @@ void rig_tool(UiResp *re) {
                 G.pivot = G.tip ? b : a;
                 G.bone = hit;
                 G.drag = MIN(da, db) <= 8 * st_unit();
-            } else if (G.mode == RIG_IK && hit && rig_ik_init(d, hit, G.frame, &G.ik)) {
+            } else if (G.mode == RIG_IK && hit && G.frame <= RIG_MAX_KEYS) {
                 G.bone = hit;
-                G.pivot = mat_ap(pose[hit].posed, v2(d->bones[hit-1].length, 0));
-                G.drag = true;
+                G.target = rig_target_at(&d->bones[hit - 1], G.frame);
+                if (G.target.enabled) G.target_drag = true;
+                else if (rig_ik_init(d, hit, G.frame, &G.ik)) {
+                    if (target_owns_bone(d, hit, G.frame) || target_owns_bone(d, G.ik.upper, G.frame))
+                        app_toast("Release the overlapping IK target before posing this chain");
+                    else {
+                        G.pivot = mat_ap(pose[hit].posed, v2(d->bones[hit-1].length, 0));
+                        G.drag = true;
+                    }
+                }
             } else if (G.mode == RIG_POSE && hit && G.frame <= RIG_MAX_KEYS) {
                 G.bone = app.rig_selected;
                 const RigBone *b = &d->bones[G.bone - 1];
@@ -106,7 +151,8 @@ void rig_tool(UiResp *re) {
                 G.initial = rig_key_at(b, G.frame);
                 G.pivot = mat_ap(G.inv_parent, mat_ap(pose[G.bone].posed, v2(0, 0)));
                 G.translate = (ui.in.mods & MOD_ALT) != 0;
-                G.drag = true;
+                G.drag = G.translate || !target_owns_bone(d, hit, G.frame);
+                if (!G.drag) app_toast("IK target controls rotation. Alt-drag to translate.");
                 G.changed = false;
             }
         }
@@ -115,6 +161,24 @@ void rig_tool(UiResp *re) {
     V2 pointer = re->released && ui.left_release_event ? ui.left_release_pos : ui.in.mouse;
     G.end = st_local(pointer);
     float travel = hypotf(G.end.x - G.start.x, G.end.y - G.start.y);
+    if (G.target_drag) {
+        RigTargetKey k = G.target;
+        k.position = v2(clampf(k.position.x + G.end.x - G.start.x, -1e6f, 1e6f),
+                        clampf(k.position.y + G.end.y - G.start.y, -1e6f, 1e6f));
+        k.flip ^= (ui.in.mods & MOD_SHIFT) != 0;
+        if (travel >= 2.5f * st_unit() || G.changed) {
+            RigTargetKey old = rig_target_at(&d->bones[G.bone - 1], G.frame);
+            if (old.flip != k.flip || fabsf(old.position.x - k.position.x) + fabsf(old.position.y - k.position.y) > 1e-4f) {
+                if (!G.changed) app_commit();
+                if (rig_target_put(d, G.bone, k)) {
+                    G.changed = true;
+                    d->scene.len = MAX(d->scene.len, G.frame);
+                }
+            }
+        }
+        if (re->released) G.target_drag = false;
+        return;
+    }
     if (G.add && re->released) {
         if (travel >= 4 * st_unit() && arrlen(d->bones) < RIG_MAX_BONES) {
             app_commit();
@@ -209,6 +273,19 @@ void rig_overlay(void) {
             font_draw(ui.dl, F_SMALL, a.x + 13, a.y - 11, b->name, C_TX);
         }
     }
+    if (app.rig_mode == RIG_IK) for (int i = 1; i <= arrlen(d->bones); i++) {
+        const RigBone *b = &d->bones[i - 1];
+        RigTargetKey t = rig_target_at(b, frame);
+        if (!t.enabled) continue;
+        V2 pin = st_screen(t.position), tip = st_screen(mat_ap(pose[i].posed, v2(b->length, 0)));
+        Color c = i == app.rig_selected ? hex(0xf4d1ff) : hex(0xc18eff);
+        if (hypotf(tip.x - pin.x, tip.y - pin.y) > 4)
+            dl_line(ui.dl, tip, pin, 1.5f, col_a(c, 140));
+        V2 top=v2(pin.x,pin.y-8), left=v2(pin.x-8,pin.y), right=v2(pin.x+8,pin.y), low=v2(pin.x,pin.y+8);
+        dl_tri(ui.dl, top, right, low, c);
+        dl_tri(ui.dl, top, low, left, c);
+        dl_circle(ui.dl, pin, 2, C_BG);
+    }
     if (G.add) draw_bone(st_screen(G.start), st_screen(G.end), hex(0xa3efb6), true);
 }
 
@@ -236,6 +313,42 @@ void rig_panel(Rect r) {
     char desc[100]; snprintf(desc, sizeof(desc), "Character Rig  /  %d bones", n);
     rig_caption(r, y, desc, C_TX); y += 30;
     RigBone *bone = sel > 0 ? &d->bones[sel - 1] : NULL;
+    if (app.rig_mode == RIG_IK) {
+        rig_caption(r, y, "Scene-space IK target", C_TX); y += 24;
+        bool can = !app.playing && frame <= RIG_MAX_KEYS && rig_target_can_bind(d, sel);
+        RigTargetKey k = rig_target_at(bone, frame);
+        if (k.enabled) {
+            if (rig_button("ik-hold-target", "Key held position", x, y, w, can && !rig_target_has_key(bone, frame))) {
+                app_commit(); rig_target_put(d, sel, k); d->scene.len = MAX(d->scene.len, frame);
+            }
+            y += 31;
+            if (rig_button("ik-release-target", "Release to FK", x, y, w, can)) {
+                app_commit(); k.enabled = false; rig_target_put(d, sel, k);
+                d->scene.len = MAX(d->scene.len, frame);
+            }
+            y += 31;
+            if (rig_button("ik-flip-target", "Flip bend", x, y, w, can)) {
+                app_commit(); k.flip = !k.flip; rig_target_put(d, sel, k);
+                d->scene.len = MAX(d->scene.len, frame);
+            }
+            y += 31;
+            rig_caption(r, y, "Drag the purple diamond to move.", C_TX2); y += 23;
+        } else {
+            RigIK probe;
+            bool valid_chain = can && rig_ik_init(d, sel, frame, &probe);
+            if (rig_button("ik-pin-target", "Pin current tip", x, y, w, valid_chain)) {
+                app_commit(); rig_target_put(d, sel, target_at_tip(d, sel, frame));
+                d->scene.len = MAX(d->scene.len, frame);
+            }
+            y += 31;
+            if (!valid_chain) { rig_caption(r, y, "Select an available lower bone.", C_TX2); y += 23; }
+        }
+        if (rig_button("ik-remove-target", "Remove target key", x, y, w,
+                       !app.playing && rig_target_has_key(bone, frame))) {
+            app_commit(); rig_target_remove(d, sel, frame);
+        }
+        y += 36;
+    }
     if (bone) {
         static char name[48];
         UiId name_id = ui_id("rig-name");
@@ -260,7 +373,7 @@ void rig_panel(Rect r) {
             Rect anchor = rect(x, y, w, 26);
             static int page;
             bool keyed = false;
-            for (int i = 0; i < n; i++) if (arrlen(d->bones[i].keys)) keyed = true;
+            for (int i = 0; i < n; i++) if (arrlen(d->bones[i].keys) || arrlen(d->bones[i].targets)) keyed = true;
             if (!keyed && rig_button("rig-reparent", "Change parent", x, y, w, true)) {
                 page = 0;
                 ui_open_popup(id, anchor);
@@ -349,11 +462,8 @@ void rig_panel(Rect r) {
 
 
 /* Warp tools work in the layer's rig space; handles follow its bone pose. */
-static Mat warp_layer_pose(Doc *d, Layer *l) {
+static Mat warp_layer_pose(Doc *d, Layer *l, const RigMatrix *pose) {
     int b = rig_layer_bone(&d->scene,l,(int)arrlen(d->bones));
-    if (!b) return mat_id();
-    RigMatrix pose[RIG_MAX_BONES+1];
-    rig_evaluate(d,d->scene.frame,pose);
     return pose[b].delta;
 }
 static V2 warp_ui_point(const Warp *w, const WarpKey *k, Mat bone, V2 p) {
@@ -370,7 +480,9 @@ static void warp_gesture(UiResp *re) {
     if (!w) {
         if (re->pressed && arrlen(d->warps)<WARP_MAX_LAYERS) {
             W.owner=d; W.layer=l->id; W.frame=d->scene.frame; W.drag=false; W.create=true;
-            W.inv=mat_inv(warp_layer_pose(d,l));
+            RigMatrix pose[RIG_MAX_BONES+1];
+            rig_evaluate(d,d->scene.frame,pose);
+            W.inv=mat_inv(warp_layer_pose(d,l,pose));
             W.start=W.end=mat_ap(W.inv,st_local(ui.press_pos));
         }
         if (!W.create || W.owner!=d || W.layer!=l->id || W.frame!=d->scene.frame ||
@@ -390,9 +502,13 @@ static void warp_gesture(UiResp *re) {
     if (re->pressed) {
         W.drag = false;
         int f=d->scene.frame, hit=-1;
-        if (f > RIG_MAX_KEYS || (!warp_has_key(w,f) && arrlen(w->keys) >= WARP_MAX_KEYS)) return;
-        WarpKey k=warp_at(w,f);
-        Mat bone=warp_layer_pose(d,l);
+        if (!W.corrective_tab && (f > RIG_MAX_KEYS || (!warp_has_key(w,f) && arrlen(w->keys) >= WARP_MAX_KEYS))) return;
+        RigMatrix pose[RIG_MAX_BONES+1];
+        rig_evaluate(d,f,pose);
+        float weight = warp_corrective_weight(d,w,pose);
+        if (W.corrective_tab && weight < .2f) return;
+        WarpKey k=warp_evaluate(d,w,f,pose);
+        Mat bone=warp_layer_pose(d,l,pose);
         float dist=10;
         for (int i=0;i<WARP_POINTS;i++) {
             V2 p=warp_ui_point(w,&k,bone,warp_node(w,i));
@@ -402,7 +518,9 @@ static void warp_gesture(UiResp *re) {
         if (hit >= 0) {
             Mat inv=mat_inv(bone);
             W.owner=d; W.layer=l->id; W.frame=f; W.node=hit; W.inv=inv;
-            W.start=mat_ap(inv,st_local(ui.press_pos)); W.initial=k; W.changed=false; W.drag=true;
+            W.start=mat_ap(inv,st_local(ui.press_pos)); W.initial=warp_at(w,f);
+            W.corrective_initial=w->corrective; W.edit_weight=W.corrective_tab ? weight : 0;
+            W.changed=false; W.drag=true;
         }
     }
     if (!W.drag || W.owner != d || W.layer != l->id || W.frame != d->scene.frame ||
@@ -411,13 +529,25 @@ static void warp_gesture(UiResp *re) {
     float dx=p.x-W.start.x, dy=p.y-W.start.y;
     if (ui.in.mods & MOD_SHIFT) { if (fabsf(dx) > fabsf(dy)) dy=0; else dx=0; }
     if (hypotf(dx,dy) > 2.5f * st_unit() || W.changed) {
-        WarpKey k=W.initial, old=warp_at(w,W.frame);
-        V2 at=k.offset[W.node];
-        k.offset[W.node]=v2(CLAMP(at.x+dx,-1e6f,1e6f),CLAMP(at.y+dy,-1e6f,1e6f));
-        V2 before=old.offset[W.node], now=k.offset[W.node];
-        if (fabsf(before.x-now.x)+fabsf(before.y-now.y) > 1e-4f) {
-            if (!W.changed) app_commit();
-            if (warp_put_key(d,w,k)) { W.changed=true; d->scene.len=MAX(d->scene.len,W.frame); }
+        if (W.edit_weight > 0) {
+            WarpCorrective c=W.corrective_initial;
+            V2 at=c.offset[W.node], old=w->corrective.offset[W.node];
+            c.offset[W.node]=v2(CLAMP(at.x+dx/W.edit_weight,-1e6f,1e6f),
+                               CLAMP(at.y+dy/W.edit_weight,-1e6f,1e6f));
+            V2 now=c.offset[W.node];
+            if (fabsf(old.x-now.x)+fabsf(old.y-now.y) > 1e-4f) {
+                if (!W.changed) app_commit();
+                if (warp_set_corrective(d,w,c)) W.changed=true;
+            }
+        } else {
+            WarpKey k=W.initial, old=warp_at(w,W.frame);
+            V2 at=k.offset[W.node];
+            k.offset[W.node]=v2(CLAMP(at.x+dx,-1e6f,1e6f),CLAMP(at.y+dy,-1e6f,1e6f));
+            V2 before=old.offset[W.node], now=k.offset[W.node];
+            if (fabsf(before.x-now.x)+fabsf(before.y-now.y) > 1e-4f) {
+                if (!W.changed) app_commit();
+                if (warp_put_key(d,w,k)) { W.changed=true; d->scene.len=MAX(d->scene.len,W.frame); }
+            }
         }
     }
     if (re->released) W.drag=false;
@@ -427,10 +557,12 @@ static void warp_overlay(void) {
     Layer *l=doc_active(d);
     const Warp *w=l ? warp_find(d,l->id) : NULL;
     if (!l || app.playing || doc_hidden(d,l)) return;
+    RigMatrix pose[RIG_MAX_BONES+1];
+    rig_evaluate(d,d->scene.frame,pose);
     if (!w && W.create && W.owner==d && W.layer==l->id) {
         Warp preview={.box=rect(MIN(W.start.x,W.end.x),MIN(W.start.y,W.end.y),
                                 fabsf(W.start.x-W.end.x),fabsf(W.start.y-W.end.y))};
-        Mat m=warp_layer_pose(d,l);
+        Mat m=warp_layer_pose(d,l,pose);
         const int corners[]={0,2,8,6,0};
         for (int i=0;i<4;i++)
             dl_line(ui.dl,st_screen(mat_ap(m,warp_node(&preview,corners[i]))),
@@ -438,9 +570,9 @@ static void warp_overlay(void) {
         return;
     }
     if (!w) return;
-    WarpKey k=warp_at(w,d->scene.frame);
-    Mat bone=warp_layer_pose(d,l);
-    Color c=hex(0x71ddc7);
+    WarpKey k=warp_evaluate(d,w,d->scene.frame,pose);
+    Mat bone=warp_layer_pose(d,l,pose);
+    Color c=W.corrective_tab ? hex(0xf3a9ed) : hex(0x71ddc7);
     for (int j=0;j<WARP_SIDE;j++) for (int i=1;i<=24;i++) {
         float a=(i-1)/24.f, b=i/24.f;
         float xx=w->box.x+w->box.w*j*.5f, yy=w->box.y+w->box.h*j*.5f;
@@ -481,27 +613,62 @@ static void warp_panel(Rect r) {
         }
         y+=34; rig_caption(r,y,"Or drag a rectangle on the stage.",C_TX3);
     } else {
-        bool has=warp_has_key(w,frame);
-        bool can_key=enabled && frame<=RIG_MAX_KEYS && (has || arrlen(w->keys)<WARP_MAX_KEYS);
-        snprintf(buf,sizeof(buf),"Frame %d  /  %s",frame,has ? "warp key" : "no warp key");
-        rig_caption(r,y,buf,C_TX2); y+=28;
-        if (rig_button("warp-key","Key current shape",x,y,width,can_key && !has)) {
-            app_commit(); warp_put_key(d,w,warp_at(w,frame)); d->scene.len=MAX(d->scene.len,frame);
+        if (rig_button("warp-tab",W.corrective_tab ? "Editing: Bone correction" : "Editing: Timeline shape",
+                       x,y,width,true)) { W.corrective_tab=!W.corrective_tab; W.drag=false; }
+        y+=34;
+        if (W.corrective_tab) {
+            int driver=w->corrective.driver;
+            int candidate=driver ? driver : app.rig_selected;
+            RigMatrix pose[RIG_MAX_BONES+1];
+            rig_evaluate(d,frame,pose);
+            float angle=rig_pose_angle(d,candidate,pose);
+            float weight=warp_corrective_weight(d,w,pose);
+            snprintf(buf,sizeof(buf),"%s: %.38s",driver ? "Driver" : "Selected bone",
+                     candidate ? d->bones[candidate-1].name : "none");
+            rig_caption(r,y,buf,C_TX2); y+=24;
+            snprintf(buf,sizeof(buf),"Bend %+.0f deg   /   %.0f%%",angle*(180/VX_PI),100*weight);
+            rig_caption(r,y,buf,C_TX2); y+=23;
+            if (driver) {
+                snprintf(buf,sizeof(buf),"Captured at %+.0f deg",w->corrective.angle*(180/VX_PI));
+                rig_caption(r,y,buf,C_TX3); y+=22;
+            }
+            if (rig_button("warp-capture-angle",driver ? "Update captured angle" : "Capture selected bone angle",
+                           x,y,width,enabled && candidate && fabsf(angle) >= 5*VX_PI/180)) {
+                app_commit();
+                WarpCorrective c=w->corrective; c.driver=candidate; c.angle=angle;
+                warp_set_corrective(d,w,c); W.drag=false;
+            }
+            y+=35;
+            if (driver && rig_button("warp-remove-corrective","Remove bone correction",x,y,width,enabled)) {
+                app_commit(); warp_set_corrective(d,w,(WarpCorrective){0}); W.drag=false;
+            }
+            if (driver) y+=34;
+            rig_caption(r,y,!candidate ? "Select a bone in Pose first." :
+                !driver ? "Scrub to a bent pose, then capture." :
+                weight < .2f ? "Bend toward the captured angle to edit." : "Drag pink handles to shape the bend.",C_TX3);
+        } else {
+            bool has=warp_has_key(w,frame);
+            bool can_key=enabled && frame<=RIG_MAX_KEYS && (has || arrlen(w->keys)<WARP_MAX_KEYS);
+            snprintf(buf,sizeof(buf),"Frame %d  /  %s",frame,has ? "warp key" : "no warp key");
+            rig_caption(r,y,buf,C_TX2); y+=28;
+            if (rig_button("warp-key","Key current shape",x,y,width,can_key && !has)) {
+                app_commit(); warp_put_key(d,w,warp_at(w,frame)); d->scene.len=MAX(d->scene.len,frame);
+            }
+            y+=32;
+            if (rig_button("warp-key-rest","Key neutral shape",x,y,width,can_key)) {
+                app_commit(); warp_put_key(d,w,(WarpKey){.frame=frame}); d->scene.len=MAX(d->scene.len,frame);
+            }
+            y+=32;
+            if (rig_button("warp-remove-key","Remove this key",x,y,width,enabled && has)) {
+                app_commit(); warp_delete_key(d,w,frame);
+            }
+            y+=39;
+            if (rig_button("warp-remove","Remove grid and its keys",x,y,width,enabled)) {
+                app_commit(); warp_delete(d,l->id);
+            }
+            y+=36;
+            rig_caption(r,y,"Shift locks the drag to one axis.",C_TX3);
         }
-        y+=32;
-        if (rig_button("warp-key-rest","Key neutral shape",x,y,width,can_key)) {
-            app_commit(); warp_put_key(d,w,(WarpKey){.frame=frame}); d->scene.len=MAX(d->scene.len,frame);
-        }
-        y+=32;
-        if (rig_button("warp-remove-key","Remove this key",x,y,width,enabled && has)) {
-            app_commit(); warp_delete_key(d,w,frame);
-        }
-        y+=39;
-        if (rig_button("warp-remove","Remove grid and its keys",x,y,width,enabled)) {
-            app_commit(); warp_delete(d,l->id);
-        }
-        y+=36;
-        rig_caption(r,y,"Shift locks the drag to one axis.",C_TX3);
     }
     dl_pop_clip(ui.dl); ui.in.mouse=mouse;
 }

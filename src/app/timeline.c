@@ -589,6 +589,12 @@ static void grid(Rect fr, int *rows, int nrows) {
             dl_tri(ui.dl, v2(x - 4, y), v2(x, y - 4), v2(x + 4, y), c);
             dl_tri(ui.dl, v2(x - 4, y), v2(x + 4, y), v2(x, y + 4), c);
         }
+        if (app.rig_mode == RIG_IK) for (int i = 0; i < arrlen(bone->targets); i++) {
+            const RigTargetKey *k = &bone->targets[i];
+            if (k->frame < f_first || k->frame > f_last) continue;
+            float x = MID(k->frame), y = ruler.y + 3;
+            RR(x - 3, y, 6, 4, 1.f, k->enabled ? hex(0xc18eff) : hex(0x9c92a8));
+        }
     }
     RR(X(len + 1) - 1, ruler.y + 4, 3, M_RULER_H - 9, 1.5f, T.drag == DRAG_END ? hex(0xffffff) : col_mix(C_TX2, C_TX, 0.6f));
     char fs[16]; snprintf(fs, sizeof(fs), "%d", f);

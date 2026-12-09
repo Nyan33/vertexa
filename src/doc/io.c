@@ -5,7 +5,7 @@
 #include <windows.h>
 
 #define VXA_MAGIC 0x32415856u   // "VXA2"
-#define VXA_VERSION 8u   // 8: warp grids; 7: scene rig; 6: image strokes.
+#define VXA_VERSION 9u   // 9: live IK target tracks and bone-driven Warp; 8: Warp; 7: rig.
 #define VXA_WITHOUT_RIG 6u
 
 typedef struct { u8 *p; size_t n; } Buf;
@@ -53,7 +53,11 @@ static void put_rig(Buf *b, const Doc *d) {
 
 bool doc_save(Doc *d, const char *path) {
     Buf b = {0};
-    put32(&b, VXA_MAGIC); put32(&b, arrlen(d->warps) ? VXA_VERSION : arrlen(d->bones) ? 7u : VXA_WITHOUT_RIG);
+    bool advanced = false;
+    for (int i = 0; i < arrlen(d->bones); i++) if (arrlen(d->bones[i].targets)) advanced = true;
+    for (int i = 0; i < arrlen(d->warps); i++) if (d->warps[i].corrective.driver) advanced = true;
+    put32(&b, VXA_MAGIC);
+    put32(&b, advanced ? VXA_VERSION : arrlen(d->warps) ? 8u : arrlen(d->bones) ? 7u : VXA_WITHOUT_RIG);
     putstr(&b, d->name, 64);
     put32(&b, (u32)d->w); put32(&b, (u32)d->h); put32(&b, (u32)d->fps);
     put32(&b, d->loop_on); put32(&b, (u32)d->loop_a); put32(&b, (u32)d->loop_b);
@@ -153,7 +157,7 @@ bool doc_save(Doc *d, const char *path) {
     for (ptrdiff_t i = 0; i < arrlen(d->bitmaps); i++) put32(&b, (u32)d->bitmaps[i]);
     put32(&b, d->bg);   // 5
     if (arrlen(d->bones) || arrlen(d->warps)) put_rig(&b, d);
-    if (arrlen(d->warps)) {
+    if (advanced || arrlen(d->warps)) {
         put32(&b, (u32)arrlen(d->warps));
         for (int i = 0; i < arrlen(d->warps); i++) {
             const Warp *w = &d->warps[i];
@@ -165,6 +169,27 @@ bool doc_save(Doc *d, const char *path) {
                 for (int p = 0; p < WARP_POINTS; p++) {
                     putf(&b,w->keys[j].offset[p].x); putf(&b,w->keys[j].offset[p].y);
                 }
+            }
+        }
+    }
+    if (advanced) {
+        for (int i = 0; i < arrlen(d->bones); i++) {
+            const RigBone *bone = &d->bones[i];
+            put32(&b, (u32)arrlen(bone->targets));
+            for (int k = 0; k < arrlen(bone->targets); k++) {
+                RigTargetKey key = bone->targets[k];
+                put32(&b, (u32)key.frame);
+                putf(&b, key.position.x); putf(&b, key.position.y);
+                put32(&b, (key.enabled ? 1u : 0u) | (key.flip ? 2u : 0u));
+            }
+        }
+        for (int i = 0; i < arrlen(d->warps); i++) {
+            const WarpCorrective *c = &d->warps[i].corrective;
+            put32(&b, (u32)c->driver);
+            if (!c->driver) continue;
+            putf(&b, c->angle);
+            for (int p = 0; p < WARP_POINTS; p++) {
+                putf(&b, c->offset[p].x); putf(&b, c->offset[p].y);
             }
         }
     }
@@ -434,6 +459,28 @@ Doc *doc_load(const char *path, char *err, int errcap) {
                 if (k.frame <= prev || !warp_put_key(d,w,k)) r.bad = true;
                 prev = k.frame;
             }
+        }
+    }
+    if (file_ver >= 9 && !r.bad) {
+        for (int i = 0; i < arrlen(d->bones) && !r.bad; i++) {
+            u32 nk = getcount(&r, 16);
+            int prev = 0;
+            if (nk > RIG_MAX_KEYS) r.bad = true;
+            for (u32 j = 0; j < nk && !r.bad; j++) {
+                RigTargetKey k = {.frame=(int)get32(&r)};
+                k.position.x = getf(&r); k.position.y = getf(&r);
+                u32 flags = get32(&r);
+                k.enabled = (flags & 1u) != 0; k.flip = (flags & 2u) != 0;
+                if (r.bad || flags > 3 || k.frame <= prev || !rig_target_put(d, i + 1, k)) r.bad = true;
+                prev = k.frame;
+            }
+        }
+        for (int i = 0; i < arrlen(d->warps) && !r.bad; i++) {
+            WarpCorrective c = {.driver=(int)get32(&r)};
+            if (!c.driver) continue;
+            c.angle = getf(&r);
+            for (int p = 0; p < WARP_POINTS; p++) { c.offset[p].x = getf(&r); c.offset[p].y = getf(&r); }
+            if (r.bad || !warp_set_corrective(d, &d->warps[i], c)) r.bad = true;
         }
     }
     free(data);
