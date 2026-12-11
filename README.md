@@ -188,3 +188,8 @@ Vertexa is free software under the [GNU General Public License v3.0](LICENSE).
 sokol (zlib), stb (MIT / public domain), Inter and JetBrains Mono (OFL), Phosphor Icons (MIT).
 The hand cursors are drawn from the Android Open Source Project's vector pointer icons (Apache License 2.0,
 `assets/cursors/LICENSE-Apache-2.0.txt`).
+
+## Android prototype
+
+See [build and test instructions](android/README.md) for the native mobile
+preview in the `mobile` branch. The Windows desktop build is unchanged.

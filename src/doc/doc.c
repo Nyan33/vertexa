@@ -124,6 +124,31 @@ float key_ease(const Key *k, float t) {
         return t < 0.5f ? ease_in(k->ease, 2 * t) / 2 : 1 - ease_in(k->ease, 2 - 2 * t) / 2;
     }
 }
+typedef struct { float tx, ty, rot, sx, sy, k; } Decomp;
+static Decomp decompose(Mat m) {
+    Decomp o;
+    o.tx = m.tx; o.ty = m.ty;
+    o.sx = hypotf(m.a, m.b);
+    o.rot = atan2f(m.b, m.a);
+    float c = cosf(o.rot), s = sinf(o.rot);
+    // R(-rot) * [a c; b d] = [sx k; 0 sy]
+    o.k = c * m.c + s * m.d;
+    o.sy = -s * m.c + c * m.d;
+    return o;
+}
+static Mat compose(Decomp o) {
+    float c = cosf(o.rot), s = sinf(o.rot);
+    return (Mat){c * o.sx, s * o.sx, c * o.k - s * o.sy, s * o.k + c * o.sy, o.tx, o.ty};
+}
+Mat doc_tween_matrix(Mat a, Mat b, float t) {
+    Decomp A = decompose(a), B = decompose(b), o;
+    float dr = B.rot - A.rot;
+    while (dr > VX_PI) dr -= 2 * VX_PI;
+    while (dr < -VX_PI) dr += 2 * VX_PI;
+    o.tx = lerpf(A.tx, B.tx, t); o.ty = lerpf(A.ty, B.ty, t); o.rot = A.rot + dr * t;
+    o.sx = lerpf(A.sx, B.sx, t); o.sy = lerpf(A.sy, B.sy, t); o.k = lerpf(A.k, B.k, t);
+    return compose(o);
+}
 void key_ease_custom_default(Key *k) {
     k->nez = 4;
     k->ez[0] = v2(0, 0); k->ez[1] = v2(0.4f, 0); k->ez[2] = v2(0.6f, 1); k->ez[3] = v2(1, 1);

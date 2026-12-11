@@ -100,6 +100,7 @@ extern const char *EASE_NAMES[EASE_COUNT];
 #define EASE_PTS 13   // up to four segments
 typedef struct { int f; int d; u8 tw; char label[32]; float cam[4];
                  u8 ease, ease_dir, nez; float ease_amt; V2 ez[EASE_PTS]; } Key;
+Mat doc_tween_matrix(Mat a, Mat b, float t);
 float key_ease(const Key *k, float t);   // eased 0..1 for the tween that starts at k
 void key_ease_custom_default(Key *k);
 bool ease_from_name(const char *method, u8 *ease, u8 *dir);   // XFL method names (quadIn, backOut, ...)

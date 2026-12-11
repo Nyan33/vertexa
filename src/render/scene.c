@@ -448,31 +448,6 @@ static void draw_fill(DrawList *dl, const Item *it, Mat m, float alpha, Color ti
 
 /* ── tweens ── */
 
-typedef struct { float tx, ty, rot, sx, sy, k; } Decomp;
-static Decomp decompose(Mat m) {
-    Decomp o;
-    o.tx = m.tx; o.ty = m.ty;
-    o.sx = hypotf(m.a, m.b);
-    o.rot = atan2f(m.b, m.a);
-    float c = cosf(o.rot), s = sinf(o.rot);
-    // R(-rot) * [a c; b d] = [sx k; 0 sy]
-    o.k = c * m.c + s * m.d;
-    o.sy = -s * m.c + c * m.d;
-    return o;
-}
-static Mat compose(Decomp o) {
-    float c = cosf(o.rot), s = sinf(o.rot);
-    return (Mat){c * o.sx, s * o.sx, c * o.k - s * o.sy, s * o.k + c * o.sy, o.tx, o.ty};
-}
-static Mat mat_lerp(Mat a, Mat b, float t) {
-    Decomp A = decompose(a), B = decompose(b), o;
-    float dr = B.rot - A.rot;
-    while (dr > VX_PI) dr -= 2 * VX_PI;
-    while (dr < -VX_PI) dr += 2 * VX_PI;
-    o.tx = lerpf(A.tx, B.tx, t); o.ty = lerpf(A.ty, B.ty, t); o.rot = A.rot + dr * t;
-    o.sx = lerpf(A.sx, B.sx, t); o.sy = lerpf(A.sy, B.sy, t); o.k = lerpf(A.k, B.k, t);
-    return compose(o);
-}
 static Color col_lerp(Color a, Color b, float t) {
     u8 c[4];
     for (int i = 0; i < 4; i++) c[i] = (u8)roundf(lerpf((float)((a >> (8 * i)) & 255), (float)((b >> (8 * i)) & 255), t));
@@ -762,7 +737,7 @@ static void render_layer(Frame *F, Doc *d, Layer *l, int frame, Mat m, float alp
         const Item *ia = single_instance(dr), *ib = single_instance(ndr);
         if (ia && ib && ia->kind == ib->kind) {
             Item tmp = *ia;
-            tmp.m = mat_lerp(ia->m, ib->m, t01);
+            tmp.m = doc_tween_matrix(ia->m, ib->m, t01);
             tmp.alpha = lerpf(ia->alpha, ib->alpha, t01);
             if (ia->cx.kind == ib->cx.kind && ia->cx.kind != CX_NONE) {
                 tmp.cx.amount = lerpf(ia->cx.amount, ib->cx.amount, t01);
@@ -890,7 +865,7 @@ bool layer_frame_bounds(Doc *d, Layer *l, int frame, Mat m, float b[4], int dept
         const Item *ia = single_instance(a), *iz = single_instance(z);
         if (k->tw == TW_CLASSIC && ia && iz && ia->kind == iz->kind) {
             Item sample = *ia;
-            sample.m = mat_lerp(ia->m, iz->m, t);
+            sample.m = doc_tween_matrix(ia->m, iz->m, t);
             return item_bounds_m(d, &sample, off, m, b, depth);
         }
         if (k->tw == TW_SHAPE) {

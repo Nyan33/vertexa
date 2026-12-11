@@ -3,7 +3,6 @@
 #include "doc/doc.h"
 #include "doc/text.h"
 #include "platform/platform.h"
-#include <windows.h>
 
 #define VXA_MAGIC 0x32415856u   // "VXA2"
 #define VXA_VERSION 10u  // 10: editable text; 9: live IK and corrective Warp; 8: Warp; 7: rig.
