@@ -16,13 +16,28 @@
 #include "doc/text.h"
 #include "platform/platform.h"
 #include "sokol/sokol_app.h"
+#include "app/app.c"
 
 // No window or GPU. Drive the actual production Text controller with its stage
 // position and input buffer, while making UI drawing and clipboard headless.
-App app; Ui ui; Color THEME[TC_COUNT];
+Ui ui; Color THEME[TC_COUNT];
 static int selected = -1;
 static char clipboard[TEXT_CAP];
 static const V2 pointer = {108, 72};
+// Only the application boundary is stubbed: run the real close scan and save prompt.
+static int answer, quit_count;
+void sapp_quit(void) { quit_count++; }
+void audio_stop(void) {}
+bool audio_play(Doc *d,int frame) {return false;}
+bool exporter_is_open(void) { return false; }
+void library_forget(void) {}
+void home_prepare(void) {}
+void recent_add(const char *p) {}
+void stage_view_get(float v[3],bool *fitted) {}
+void stage_view_set(const float v[3],bool fitted) {}
+bool plat_config_path(const char *file,char *out,int cap) {return false;}
+bool plat_save_dialog(char*out,int cap,const char*desc,const char*ext,const char*name) {return false;}
+
 
 FILE *plat_fopen(const char *path, const char *mode) { return fopen(path, mode); }
 void plat_remove(const char *path) { remove(path); }
@@ -31,13 +46,9 @@ Sound *sound_get(int id) { (void)id; return NULL; }
 int sound_add(const char *name, const u8 *data, u32 size, char *err, int cap) {
     (void)name; (void)data; (void)size; (void)err; (void)cap; return 0;
 }
-void app_toast(const char *fmt, ...) { (void)fmt; }
-void app_play(bool on) { app.playing = on; }
-void app_commit(void) { hist_commit(app.doc); }
 void select_item_index_set(int i) { selected = i; }
 void select_clear(void) { selected=-1; }
 void st_invalidate(void) {}
-bool app_modal(void) { return false; }
 V2 st_screen(V2 p) { return p; }
 float ui_slider(UiId id,Rect r,float v,float lo,float hi) {return v;}
 void dl_line(DrawList*d,V2 a,V2 b,float w,Color c) {}
@@ -54,9 +65,9 @@ const char *sapp_get_clipboard_string(void) { return clipboard; }
 UiId ui_id(const char *s) { UiId id = 1; while (*s) id = id * 31 + (u8)*s++; return id; }
 void ui_close_popup(void) { ui.popup = 0; }
 void ui_overlay(bool on) { ui.in_overlay = on; }
-UiResp ui_interact(UiId id, Rect r) { (void)id; (void)r; return (UiResp){0}; }
+UiResp ui_interact(UiId id, Rect r) { (void)id; (void)r; return (UiResp){.clicked=answer==1 && id==ui_id("ask-save")}; }
 void ui_cursor(int c) { (void)c; }
-bool ui_text_button(UiId id, Rect r, const char *label, bool on) { (void)id; (void)r; (void)label; (void)on; return false; }
+bool ui_text_button(UiId id, Rect r, const char *label, bool on) { (void)r; (void)label; (void)on; return (answer==2 && id==ui_id("ask-drop")) || (answer==3 && id==ui_id("ask-cancel")); }
 bool ui_text_field(UiId id, Rect r, char *buf, int cap, const char *prefix) {
     (void)id; (void)r; (void)buf; (void)cap; (void)prefix; return false;
 }
@@ -120,6 +131,40 @@ static void closed_glyph_and_legacy_load(const char *path) {
     assert(dr->items[0].poly[11].x == final_corner.x && dr->items[0].poly[11].y == final_corner.y);
     assert(strcmp(dr->items[0].text, "\xd0\x9d") == 0);
     doc_free(d);
+}
+
+static void quit_with_stage_text(const char *path) {
+    for(int button=1;button<=4;button++) {
+        Doc *d=doc_new(); DocTab tab={.doc=d,.saved_version=d->version};
+        snprintf(d->path,sizeof(d->path),"%s",path);
+        assert(doc_save(d,path));
+        app.doc=d;app.tab=0;app.saved_version=d->version;arrput(app.tabs,&tab);
+        hist_bind(&tab.hist);
+        ui.in.mouse=pointer;
+        text_tool(&(UiResp){.pressed=true});
+        type(0x041d);type(0x043e);
+        assert(text_editing() && !app_tab_modified(0));
+
+        if(button==4) {
+            keypress(SAPP_KEYCODE_ESCAPE,0);
+            assert(app_quit_requested() && !ASK.open && !arrlen(st_drawing(false)->items));
+        } else {
+            assert(!app_quit_requested() && ASK.open && ASK.quitting && ASK.tab==0);
+            assert(app_tab_modified(0) && !text_editing());
+            assert(!strcmp(first_text()->text,"\xd0\x9d\xd0\xbe"));
+            quit_count=0;answer=button;save_prompt();answer=0;
+            assert(!ASK.open && quit_count==(button==3?0:1));
+            if(button==3) assert(app_tab_modified(0) && !strcmp(first_text()->text,"\xd0\x9d\xd0\xbe"));
+            else assert(!app_tab_modified(0));
+            char err[160]; Doc* reopened=doc_load(path,err,sizeof(err));assert(reopened);
+            Drawing *dr=doc_drawing_at(reopened,doc_active(reopened),1);
+            if(button==1) assert(dr && arrlen(dr->items)==1 && !strcmp(dr->items[0].text,"\xd0\x9d\xd0\xbe"));
+            else assert(!dr || !arrlen(dr->items));
+            doc_free(reopened);
+        }
+        arrfree(app.tabs);hist_free(&tab.hist);hist_bind(NULL);doc_free(d);
+        app.doc=NULL;app.tab=-1; ASK.open=ASK.quitting=false;
+    }
 }
 
 int main(int argc, char **argv) {
@@ -204,7 +249,9 @@ int main(int argc, char **argv) {
     loaded = doc_load(path, err, sizeof(err));
     assert(loaded && arrlen(loaded->bones) == 2 && arrlen(loaded->bones[1].targets) == 1);
     doc_free(loaded);
-    doc_free(app.doc); hist_clear(); remove(path);
-    puts("Stage text: live draft, click-away, cancel, Cyrillic, clipboard, Undo/Redo, save + IK passed.");
+    doc_free(app.doc); hist_clear();
+    quit_with_stage_text(path);
+    remove(path);
+    puts("Stage text: live draft, click-away, cancel, Cyrillic, clipboard, Undo/Redo, save + IK, quit prompt Save / Don't Save / Cancel passed.");
     return 0;
 }

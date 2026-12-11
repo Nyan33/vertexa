@@ -148,7 +148,9 @@ if(VX_INPUT_TESTS)
     target_include_directories(text_test PRIVATE src third_party)
     target_compile_definitions(text_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
         VX_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
-    target_link_options(text_test PRIVATE -static)
+    # The harness includes app.c to exercise the save prompt; discard unused UI paths.
+    target_compile_options(text_test PRIVATE -O2 -flto -fwhole-program)
+    target_link_options(text_test PRIVATE -flto -static)
     target_link_libraries(text_test PRIVATE m)
     add_test(NAME editable_text COMMAND text_test)
 endif()

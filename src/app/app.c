@@ -441,6 +441,9 @@ void app_close_tab(int i) {
 
 // false: something is unsaved, the app asks about it and quits afterwards
 bool app_quit_requested(void) {
+    // Typing on the Stage is a private draft until committed. Include it in
+    // the dirty-document scan even when a window close bypasses the shortcuts.
+    text_finish(true);
     for (int i = 0; i < arrlen(app.tabs); i++) if (app_tab_modified(i)) {
         app_switch_tab(i);
         ASK.open = true; ASK.tab = i; ASK.quitting = true;
