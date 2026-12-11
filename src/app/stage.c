@@ -1,6 +1,7 @@
 // Stage: view (zoom / pan), offscreen MSAA rendering, tool input, edit-in-place context.
 #include "app/app.h"
 #include "brush/smart_shape.h"
+#include "app/stage_smart_adjust.h"
 #include "gfx/cursors.h"
 #include "render/scene.h"
 #include "geom/geom.h"
@@ -26,7 +27,7 @@ static struct {
     PipeSet pipes;
     Frame F;
     RenderKey last; bool valid; u32 force;
-    Builder b; SmartShape smart; bool drawing; char draw_tool;
+    Builder b; SmartShape smart; SmartAdjust adjust; V2 smart_tip; bool drawing; char draw_tool;
     Drawing erase_preview;    // borrows item data for the duration of a render, owns only the array
     bool panning; V2 pan_m; float pan_ox, pan_oy;
     bool space;
@@ -183,28 +184,52 @@ static BrushOpts opts_for(char tool) {
 
 static double stroke_clock(void) { return stm_ms(stm_now()); }
 
-static void begin_stroke(char tool, bool eraser_tip, bool touch) {
+static double event_clock(const PenSample *sample) {
+    return stroke_clock() - (sample ? MAX(0, sample->age_ms) : 0);
+}
+
+static void begin_stroke(char tool, bool eraser_tip, bool touch, double now) {
     BrushOpts o = opts_for(tool);
     bb_begin(&S.b, o);
     bool smart = app.smart_shape && !o.erase && !eraser_tip;
-    smart_begin(&S.smart, smart, o.unit, smart ? stroke_clock() : 0);
-    // A held fingertip's centroid wanders more than a stylus point, and
-    // rolls on lift. Ignore that local wobble for recognition only: the
-    // brush builder still receives every raw sample. A drag over 5 dp
-    // resumes freehand and the recognizer's geometric tests stay strict.
-    if (touch) S.smart.hold_slop = 5.0f * o.unit;
+#ifdef __ANDROID__
+    smart_begin_android(&S.smart, smart, o.unit, now, touch);
+#else
+    (void)touch;
+    smart_begin(&S.smart, smart, o.unit, now);
+#endif
+    S.adjust = (SmartAdjust){0};
     S.draw_tool = tool;
     S.drawing = true;
 }
 
-static void stroke_sample(V2 p, float pressure, float tilt) {
-    bb_add(&S.b, p.x, p.y, pressure, tilt);
-    if (S.smart.enabled) smart_sample(&S.smart, p, stroke_clock());
+static void stroke_hold_at(double when);
+
+static void check_adjust_capture_time(double when) {
+    // A render tick can see a hold before a delayed MOVE or UP tells us
+    // that contact had already moved or lifted. Keep the untouched raw ink.
+    if (smart_adjust_active(&S.adjust, &S.smart) && !S.adjust.moved &&
+        when - S.smart.moved_at < SMART_HOLD_MS) {
+        S.adjust = (SmartAdjust){0};
+        S.smart.fit.kind = SMART_NONE;
+        S.smart.attempted = false;
+    }
 }
 
-static void stroke_hold(void) {
-    if (S.drawing && S.smart.enabled) smart_update(&S.smart, stroke_clock());
+static void stroke_sample(V2 p, float pressure, float tilt, double when) {
+    if (S.smart.arcs) { check_adjust_capture_time(when); stroke_hold_at(when); }
+    if (smart_adjust_sample(&S.adjust, &S.smart, p)) return;
+    S.smart_tip = p;
+    bb_add(&S.b, p.x, p.y, pressure, tilt);
+    if (S.smart.enabled) smart_sample(&S.smart, p, when);
 }
+
+static void stroke_hold_at(double when) {
+    if (S.drawing && S.smart.enabled && smart_update(&S.smart, when) && S.smart.arcs)
+        smart_adjust_latch(&S.adjust, &S.smart, S.smart_tip);
+}
+
+static void stroke_hold(void) { stroke_hold_at(stroke_clock()); }
 
 static void cancel_stroke(void) {
     bb_free(&S.b);
@@ -217,13 +242,13 @@ static void feed_samples(void) {
     if (!S.drawing || S.pen_drawing) return;
     for (int i = 0; i < ui.nmsamples; i++) {
         V2 p = st_local(ui.msamples[i]);
-        stroke_sample(p, 1, 0);
+        stroke_sample(p, 1, 0, stroke_clock());
     }
 }
 
-static void finish_stroke(void) {
+static void finish_stroke_at(double when) {
     if (!S.drawing) return;
-    stroke_hold();
+    stroke_hold_at(when);
     S.drawing = false;
     Stroke st = bb_finish(&S.b);
     smart_apply(&S.smart, &st);
@@ -236,6 +261,8 @@ static void finish_stroke(void) {
     else arrput(dr->items, st);
     doc_touch(app.doc);
 }
+
+static void finish_stroke(void) { finish_stroke_at(stroke_clock()); }
 
 // Native pen input uses the same builder, coordinate transform and commit path as mouse drawing.
 // Decide ownership at DOWN, using its position, never the delayed emulated mouse position.
@@ -254,7 +281,7 @@ static bool pen_input(PenPhase phase, const PenSample *sample) {
             !app_tool_paints(app.tool) || !rect_has(S.r, p) || st_cannot_edit()) return false;
         for (int i = 0; i < S.npen_holes; i++) if (rect_has(S.pen_holes[i], p)) return false;
         if (app.playing) app_play(false);
-        begin_stroke((app.tool == 'B' && sample->eraser && !app.pen_eraser_tool) ? 'E' : app.tool, sample->eraser, sample->touch);
+        begin_stroke((app.tool == 'B' && sample->eraser && !app.pen_eraser_tool) ? 'E' : app.tool, sample->eraser, sample->touch, event_clock(sample));
         S.pen_drawing = true;
         ui.active = ui_id("stage");
         ui.focus = 0;
@@ -263,13 +290,22 @@ static bool pen_input(PenPhase phase, const PenSample *sample) {
     if (phase == PEN_UP || phase == PEN_CANCEL) {
         // Windows retains its raw ink on capture loss. Android aborts its
         // contact instead (stage_pen_discard). Neither may snap on cancel.
+        double when = event_clock(sample);
         if (phase == PEN_CANCEL) S.smart.enabled = false;
-        finish_stroke();
+        else if (sample) {
+            check_adjust_capture_time(when);
+            if (!smart_adjust_active(&S.adjust, &S.smart)) {
+                V2 p = st_local(v2(sample->x, sample->y));
+                bb_add(&S.b, p.x, p.y, sample->pressure, sample->tilt);
+                smart_release(&S.smart, p, when);
+            }
+        }
+        finish_stroke_at(when);
         S.pen_drawing = false;
         if (ui.active == ui_id("stage")) ui.active = 0;
     } else {
         V2 p = st_local(v2(sample->x, sample->y));
-        stroke_sample(p, sample->pressure, sample->tilt);
+        stroke_sample(p, sample->pressure, sample->tilt, event_clock(sample));
         if (plat_pen_logging()) plat_pen_log("  stage native %s %.1f %.1f -> drawing %.1f %.1f pressure %.2f",
                                             phase == PEN_DOWN ? "DOWN" : "MOVE", sample->x, sample->y, p.x, p.y, sample->pressure);
         ui.in.mouse = v2(sample->x, sample->y);
@@ -452,6 +488,23 @@ static void breadcrumbs(Rect r) {
     }
 }
 
+#ifdef __ANDROID__
+static void smart_drag_hint(Rect stage) {
+    if (!S.drawing || !smart_adjust_active(&S.adjust, &S.smart)) return;
+    const char *label = S.adjust.base.kind == SMART_LINE ? "Line · Drag to adjust length" :
+                        S.adjust.base.kind == SMART_ARC ? "Arc · Drag along the curve" :
+                                                        "Shape · Drag to scale or turn";
+    float w = font_width(F_UI_MED, label) + 32;
+    Rect tag = {stage.x + (stage.w - w) / 2, stage.y + ((app.doc->nedit || app.stats) ? 42 : 10), w, 26};
+    if (tag.y + tag.h > stage.y + stage.h || w > stage.w - 8) return;
+    dl_rrect(ui.dl, tag, 7, C_S1);
+    dl_rrect_border(ui.dl, tag, 7, 1, C_LINE2);
+    icon_draw(ui.dl, IC_CHECK, v2(tag.x + 14, tag.y + 13), ICON_S, false, C_AC);
+    tag.x += 24; tag.w -= 24;
+    font_draw_in(ui.dl, F_UI_MED, tag, ALIGN_LEFT, label, C_TX);
+}
+#endif
+
 static void drawing_cursor(Rect stage, V2 p, float radius) {
     ui_overlay(true);
     dl_push_clip(ui.dl, stage);
@@ -519,8 +572,9 @@ void stage_ui(Rect r) {
                 if (why) app_toast("%s", why);
                 else {
                     if (app.playing) app_play(false);
-                    begin_stroke(t, false, false);
-                    stroke_sample(st_local(ui.in.mouse), 1, 0);
+                    double now = stroke_clock();
+                    begin_stroke(t, false, false, now);
+                    stroke_sample(st_local(ui.in.mouse), 1, 0, now);
                 }
             }
             break;
@@ -549,8 +603,9 @@ void stage_ui(Rect r) {
             S.smart.enabled = false;
     }
     feed_samples();
+    if (S.smart.arcs) stroke_hold();
     if (S.drawing && !S.pen_drawing && !ui.in.down[MB_LEFT]) {
-        if (S.smart.enabled && ui.left_release_event)
+        if (S.smart.enabled && ui.left_release_event && !smart_adjust_active(&S.adjust, &S.smart))
             smart_sample(&S.smart, st_local(ui.left_release_pos), stroke_clock());
         finish_stroke();
     }
@@ -576,6 +631,9 @@ void stage_ui(Rect r) {
     if (t == 'C' && !cam_edit) trim_overlay();
     if (t == 'M' && !cam_edit && !app.doc->nedit) rig_overlay();
     breadcrumbs(r);
+#ifdef __ANDROID__
+    smart_drag_hint(r);
+#endif
     dl_pop_clip(ui.dl);
 
     // Mobile touch coordinates (including tool taps) are also stored in

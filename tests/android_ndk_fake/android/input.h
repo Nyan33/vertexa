@@ -19,7 +19,7 @@ enum {
 typedef struct { int id, tool; float x,y,pressure,tilt; } TestPointer;
 typedef struct {
     int type, action, flags, count, history;
-    int64_t nanos;
+    int64_t nanos, previous_nanos[3];
     TestPointer pointer[3], previous[3][3];
 } AInputEvent;
 
@@ -29,6 +29,7 @@ static inline int AKeyEvent_getKeyCode(const AInputEvent *e) { (void)e; return A
 static inline int AMotionEvent_getAction(const AInputEvent *e) { return e->action; }
 static inline int AMotionEvent_getFlags(const AInputEvent *e) { return e->flags; }
 static inline int64_t AMotionEvent_getEventTime(const AInputEvent *e) { return e->nanos; }
+static inline int64_t AMotionEvent_getHistoricalEventTime(const AInputEvent *e,size_t h) { return e->previous_nanos[h]; }
 static inline size_t AMotionEvent_getPointerCount(const AInputEvent *e) { return e->count; }
 static inline size_t AMotionEvent_getHistorySize(const AInputEvent *e) { return e->history; }
 static inline int AMotionEvent_getPointerId(const AInputEvent *e,size_t i) { return e->pointer[i].id; }

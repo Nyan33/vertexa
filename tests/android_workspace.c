@@ -252,6 +252,135 @@ static void smart_shape_contact(void) {
     app.brush_size = saved_size; app.size_fixed = saved_fixed;
 }
 
+static void drag_hold(void) {
+    struct timespec held = {.tv_nsec=580000000};
+    while (nanosleep(&held, &held) != 0) {}
+    tick();
+}
+
+static V2 saved_tip(const Item *it) {
+    const SPt *p = &arrlast(it->pts);
+    return st_screen(v2(p->x, p->y));
+}
+
+static bool ink_at(float x, float y) {
+    u8 p[4];
+    glReadPixels((int)roundf(x), h - 1 - (int)roundf(y), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p);
+    return p[0] < 180 && p[1] < 180 && p[2] < 180;
+}
+
+static void smart_shape_drag_contact(void) {
+    Rect stage = stage_rect();
+    float x = stage.x + 50, y = stage.y + stage.h / 2 - 46;
+    int original = drawing_items();
+    float brush_size = app.brush_size;
+    bool fixed = app.size_fixed;
+    Color fill = app.fill;
+    assert(app.smart_shape && app.tool == 'B');
+    app.brush_size = 8; app.size_fixed = true; app.fill = hex(0x141414);
+
+    // Stay on the same contact after snap. Shorten first, then rotate and
+    // extend; verify the visible preview changed before anything was saved.
+    PenSample p = {.x=x, .y=y, .pressure=.24f, .touch=true};
+    assert(pen(PEN_DOWN, &p));
+    for (int i = 1; i <= 20; i++) {
+        p.x = x + i * 5; p.y = y + .85f * sinf(i*.63f); p.pressure = .24f + i*.035f;
+        assert(pen(PEN_MOVE, &p));
+    }
+    drag_hold();
+    assert(drawing_items() == original && ink_at(x+85,y));
+    p.x = x + 61; p.y = y; p.pressure = .04f;
+    assert(pen(PEN_MOVE, &p)); tick();
+    assert(!ink_at(x+85,y) && ink_at(x+51,y));
+    p.x = x + 155; p.y = y + 30;
+    assert(pen(PEN_MOVE, &p)); tick();
+    assert(ink_at(x+136,y+26) && drawing_items() == original);
+    PenSample roll = p; roll.x += 7; roll.y += 6;
+    assert(pen(PEN_UP, &roll)); tick();
+    Item *it = &st_drawing(false)->items[original];
+    V2 tip = saved_tip(it), start = st_screen(v2(it->pts[0].x,it->pts[0].y));
+    assert(drawing_items() == original+1 && (it->flags & ITF_LINEAR) && !(it->flags & ITF_CLOSED));
+    assert(fabsf(tip.x - p.x) < 3 && fabsf(tip.y - p.y) < 3);
+    assert(fabsf(start.x - x) < 3 && fabsf(start.y - y) < 3);
+    assert(arrlast(it->pts).r > it->pts[0].r); // no pressure from the drag
+    app_undo(); tick(); assert(drawing_items() == original);
+
+    // Closed rectangle: original center and aspect survive a 1.4× scale
+    // and a turn while held. The same geometry is written on lift.
+    V2 c = v2(stage.x + stage.w*.5f, stage.y + stage.h*.5f + 36);
+    V2 corner[5] = {{-42,-26},{42,-26},{42,26},{-42,26},{-42,-26}};
+    p = (PenSample){.x=c.x+corner[0].x,.y=c.y+corner[0].y,.pressure=1,.touch=true};
+    assert(pen(PEN_DOWN, &p));
+    for (int i = 0; i < 4; i++) for (int j = 1; j <= 15; j++) {
+        p.x = c.x + lerpf(corner[i].x,corner[i+1].x,j/15.f);
+        p.y = c.y + lerpf(corner[i].y,corner[i+1].y,j/15.f);
+        assert(pen(PEN_MOVE,&p));
+    }
+    drag_hold();
+    const float cs = cosf(.32f)*1.4f, sn = sinf(.32f)*1.4f;
+    p.x = c.x + corner[0].x*cs - corner[0].y*sn;
+    p.y = c.y + corner[0].x*sn + corner[0].y*cs;
+    assert(pen(PEN_MOVE,&p)); tick();
+    assert(drawing_items() == original);
+    assert(pen(PEN_UP,NULL)); tick();
+    it = &st_drawing(false)->items[original];
+    assert(drawing_items() == original+1 && (it->flags & (ITF_LINEAR|ITF_CLOSED)) == (ITF_LINEAR|ITF_CLOSED));
+    float l = INFINITY, t = INFINITY, r = -INFINITY, b = -INFINITY;
+    for (int i = 0; i < arrlen(it->pts); ++i) {
+        V2 at = st_screen(v2(it->pts[i].x,it->pts[i].y));
+        l=MIN(l,at.x); t=MIN(t,at.y); r=MAX(r,at.x); b=MAX(b,at.y);
+    }
+    assert(fabsf((l+r)*.5f-c.x) < 3 && fabsf((t+b)*.5f-c.y) < 3);
+    assert(fabsf((r-l) - (84*cs + 52*sn)) < 7 && fabsf((b-t) - (84*sn + 52*cs)) < 7);
+    app_undo(); tick(); assert(drawing_items() == original);
+
+    // Open arc: move the same tip back and forward around the fitted
+    // radius. An untouched start and a circular endpoint are committed.
+    c.y -= 36;
+    const float radius = 52, from = -1.32f, until = 1.13f;
+    p = (PenSample){.x=c.x+radius*cosf(from),.y=c.y+radius*sinf(from),.pressure=.8f,.touch=true};
+    assert(pen(PEN_DOWN,&p));
+    for (int i = 1; i <= 54; i++) {
+        float a = lerpf(from,until,i/54.f);
+        p.x = c.x+radius*cosf(a); p.y = c.y+radius*sinf(a);
+        assert(pen(PEN_MOVE,&p));
+    }
+    drag_hold();
+    float a = .35f;
+    p.x = c.x+radius*cosf(a); p.y = c.y+radius*sinf(a);
+    assert(pen(PEN_MOVE,&p)); tick();
+    assert(!ink_at(c.x+radius*cosf(.95f),c.y+radius*sinf(.95f)));
+    a = 1.83f;
+    p.x = c.x+radius*cosf(a); p.y = c.y+radius*sinf(a);
+    assert(pen(PEN_MOVE,&p)); tick();
+    assert(ink_at(c.x+radius*cosf(1.55f),c.y+radius*sinf(1.55f)));
+    for (int i = 1; i <= 8; ++i) {
+        float a = lerpf(1.83f,3.33f,i/8.f);
+        p.x = c.x+radius*cosf(a); p.y = c.y+radius*sinf(a);
+        assert(pen(PEN_MOVE,&p));
+    }
+    tick();
+    assert(ink_at(c.x+radius*cosf(3.19f),c.y+radius*sinf(3.19f)));
+    assert(pen(PEN_UP,NULL)); tick();
+    it = &st_drawing(false)->items[original];
+    tip = saved_tip(it); start = st_screen(v2(it->pts[0].x,it->pts[0].y));
+    assert(drawing_items() == original+1 && (it->flags & ITF_LINEAR) && !(it->flags & ITF_CLOSED));
+    assert(hypotf(tip.x-p.x,tip.y-p.y) < 4);
+    assert(hypotf(start.x-c.x-radius*cosf(from),start.y-c.y-radius*sinf(from)) < 4);
+    app_undo(); tick(); assert(drawing_items() == original);
+
+    // Pinch/cancel may interrupt the adjusted preview without inserting ink.
+    p = (PenSample){.x=x,.y=y,.pressure=1,.touch=true};
+    assert(pen(PEN_DOWN,&p));
+    for (int i = 1; i <= 20; ++i) { p.x = x + i*5; assert(pen(PEN_MOVE,&p)); }
+    drag_hold();
+    p.x += 35; assert(pen(PEN_MOVE,&p)); tick();
+    vx_android_drop_pen(); vx_android_navigate(p.x,p.y,1,1,1.02f); tick();
+    assert(!stage_pen_active() && drawing_items() == original);
+    stage_fit(); tick();
+    app.brush_size = brush_size; app.size_fixed = fixed; app.fill = fill;
+}
+
 static void stroke(void) {
     Rect r = stage_rect();
     PenSample p = {r.x + r.w/2, r.y + r.h/2, .8f, 0, false};
@@ -497,7 +626,9 @@ static void exercise(void) {
     tap(34,36); assert(!app.settings); // back button at smallest screen
     exercise_custom_theme();
 
-    w = 320; h = 600; tick(); smart_shape_contact(); stroke();
+    w = 320; h = 600; tick(); smart_shape_contact();
+    smart_shape_drag_contact();
+    stroke();
     tap(22,24); assert(app_modal());
     tap(160,338); assert(!app_modal() && !app.home);  // Cancel
     tap(22,24); tap(253,338); assert(app.home);       // Save and close

@@ -39,10 +39,12 @@ on arm64-v8a or x86_64). It can sit alongside the earlier Java prototype in
   edit; move two fingers to pan or pinch to zoom. Brush Pressure and Tilt
   controls are in Properties. Actual pressure, tilt and eraser support depend
   on the device and pen. In **Settings → General → Smart Shape**, choose
-  **Draw and hold** to snap confident lines, ellipses, triangles and
-  quadrilaterals. Draw a shape, hold the tip still for about half a second,
-  then lift to commit one undoable stroke. Move again to go back to freehand.
-  Smart Shape is off by default and does not change how the eraser works.
+  **Draw and hold**. Draw a line, arc, ellipse, triangle, or quadrilateral,
+  then pause for about half a second. If Smart Shape recognizes the stroke,
+  drag without lifting: scale and rotate a closed shape, move the loose end
+  of a line, or extend and shorten an arc. Lift to commit one undoable stroke.
+  Any ambiguous trace stays freehand. Smart Shape is off by default and
+  does not change how the eraser works.
 - **Timeline:** the stack button expands or collapses the layer/frame grid.
   Short landscape windows start with playback controls only. **+** adds a
   vector layer. Select a layer and tap the **trash** beside **+** to delete

@@ -3,6 +3,7 @@
 #include <android/input.h>
 #include <android/native_activity.h>
 #include <android/configuration.h>
+#include <time.h>
 
 static struct {
     PenHandler handler;
@@ -50,16 +51,22 @@ static int pointer(const AInputEvent *e,int id) {
     for(int i=0;i<(int)AMotionEvent_getPointerCount(e);i++) if(AMotionEvent_getPointerId(e,i)==id)return i;
     return -1;
 }
-static PenSample sample(const AInputEvent *e,int i,int h,bool lifting) {
+static int64_t monotonic_ns(void) {
+    struct timespec ts;
+    return clock_gettime(CLOCK_MONOTONIC,&ts)==0 ? (int64_t)ts.tv_sec*1000000000 + ts.tv_nsec : 0;
+}
+static PenSample sample(const AInputEvent *e,int i,int h,bool lifting,int64_t delivered) {
     float force=T.pen?axis(e,i,h,AMOTION_EVENT_AXIS_PRESSURE):1;
     if(!isfinite(force)||force<0)force=1;
     if(force==0)force=lifting?T.force:1;
     T.force=fminf(force,1);
     float tilt=T.pen?axis(e,i,h,AMOTION_EVENT_AXIS_TILT)*(180.0f/VX_PI):0;
     float s=vx_android_ui_scale();
+    int64_t at=h<0?AMotionEvent_getEventTime(e):AMotionEvent_getHistoricalEventTime(e,h);
+    double age=at>0&&delivered>=at?(delivered-at)/1000000.0:0;
     return (PenSample){
         .x=x_at(e,i,h)/s, .y=y_at(e,i,h)/s, .pressure=T.force, .tilt=tilt, .eraser=eraser,
-        .touch=AMotionEvent_getToolType(e,i)==AMOTION_EVENT_TOOL_TYPE_FINGER,
+        .touch=AMotionEvent_getToolType(e,i)==AMOTION_EVENT_TOOL_TYPE_FINGER, .age_ms=age,
     };
 }
 static void cancel_primary(void) {
@@ -104,6 +111,7 @@ bool vx_android_input(const void *raw) {
     if(!count||i>=count)return false;
     int id=AMotionEvent_getPointerId(e,i),type=AMotionEvent_getToolType(e,i);
     int64_t now=AMotionEvent_getEventTime(e)/1000000; // NDK nanoseconds
+    int64_t delivered=monotonic_ns();
     bool canceled=(AMotionEvent_getFlags(e)&0x20)!=0; // Android 13 FLAG_CANCELED
     float s=vx_android_ui_scale();
     if(a==AMOTION_EVENT_ACTION_DOWN) {
@@ -111,7 +119,7 @@ bool vx_android_input(const void *raw) {
         T.primary=id;T.start=now;T.first_x=x_at(e,i,-1);T.first_y=y_at(e,i,-1);
         T.pen=is_pen(type);eraser=type==AMOTION_EVENT_TOOL_TYPE_ERASER;
         T.force=1;
-        PenSample p=sample(e,i,-1,false);
+        PenSample p=sample(e,i,-1,false,delivered);
         T.native=T.handler&&T.handler(PEN_DOWN,&p);
         if(!T.native)vx_android_mouse(1,p.x,p.y);
         return true;
@@ -120,7 +128,7 @@ bool vx_android_input(const void *raw) {
     if(a==AMOTION_EVENT_ACTION_POINTER_DOWN && !T.multi && is_pen(type)) {
         cancel_primary();
         T.primary=id;T.pen=true;T.poisoned=true;eraser=type==AMOTION_EVENT_TOOL_TYPE_ERASER;
-        T.force=1;PenSample p=sample(e,i,-1,false);
+        T.force=1;PenSample p=sample(e,i,-1,false,delivered);
         T.native=T.handler&&T.handler(PEN_DOWN,&p);
         if(!T.native)vx_android_mouse(1,p.x,p.y);
         return true;
@@ -156,17 +164,21 @@ bool vx_android_input(const void *raw) {
     if(a==AMOTION_EVENT_ACTION_MOVE) {
         if(!T.pen&&!near(e,p,T.first_x,T.first_y))T.poisoned=true;
         for(int h=0;h<(int)AMotionEvent_getHistorySize(e);h++) {
-            PenSample v=sample(e,p,h,false);
+            PenSample v=sample(e,p,h,false,delivered);
             if(T.native)T.handler(PEN_MOVE,&v);else vx_android_mouse(0,v.x,v.y);
         }
-        PenSample v=sample(e,p,-1,false);
+        PenSample v=sample(e,p,-1,false,delivered);
         if(T.native)T.handler(PEN_MOVE,&v);else vx_android_mouse(0,v.x,v.y);
     }
     if((a==AMOTION_EVENT_ACTION_UP||a==AMOTION_EVENT_ACTION_POINTER_UP)&&id==T.primary) {
         if(canceled)cancel_primary();
         else {
-            PenSample v=sample(e,p,-1,true);
-            if(T.native){T.handler(PEN_MOVE,&v);T.handler(PEN_UP,NULL);}
+            if(T.native) for(int h=0;h<(int)AMotionEvent_getHistorySize(e);h++) {
+                PenSample v=sample(e,p,h,false,delivered);
+                T.handler(PEN_MOVE,&v);
+            }
+            PenSample v=sample(e,p,-1,true,delivered);
+            if(T.native)T.handler(PEN_UP,&v);
             else vx_android_mouse(2,v.x,v.y);
         }
         T.primary=-1;T.native=T.pen=false;eraser=false;

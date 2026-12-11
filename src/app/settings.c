@@ -406,7 +406,11 @@ static bool close_button(Rect b) {
 
 static void smart_shape_setting(Rect c) {
     static const char *modes[] = {"Off", "Draw and hold"};
+#ifdef __ANDROID__
+    Rect ctl = row(c, "Smart Shape", "Hold to snap, then drag to adjust", 300);
+#else
     Rect ctl = row(c, "Smart Shape", "Hold still after drawing to straighten the shape", 300);
+#endif
     int next = ui_segmented(ui_id("pref-smart-shape"), ctl, modes, 2, app.smart_shape);
     if (next != app.smart_shape) { app.smart_shape = next; prefs_changed(); }
 }
