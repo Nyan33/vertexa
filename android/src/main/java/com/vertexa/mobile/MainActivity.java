@@ -45,9 +45,9 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
     private EditorCanvas canvas;
     private LinearLayout shell, work, dock, frames, timeline, assetsSide;
     private HorizontalScrollView reel;
-    private Dialog sheet;
+    private Dialog sheet, brushPicker;
     private TextView undo, redo, play, frameStatus, drawing, erasing, penInput;
-    private int brushColor=0xff302342;
+    private int brushColor=0xff302342, brushId, brushGroup=-1;
     private float brushWidth=16;
     private boolean penOnly, erase, expanded=true, showAssets, landscape, compactHeader, shortLandscape, isPlaying;
     private File recent;
@@ -73,6 +73,8 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
         if(recent.isFile()&&recent.length()<64L*1024*1024) NativeDoc.nLoad(model.h,recent.toString());
         android.content.SharedPreferences settings=getPreferences(MODE_PRIVATE);
         penOnly=settings.getBoolean("penOnly",false);
+        int last=settings.getInt("lastBrush",0);
+        brushId=last>=0&&last<NativeDoc.nBrushCount()?last:0;
         if(state!=null) {
             expanded=state.getBoolean("timeline",true);
             showAssets=state.getBoolean("library",false);
@@ -92,6 +94,7 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
     @Override protected void onDestroy() {
         stop();
         if(sheet!=null) { sheet.setOnDismissListener(null);sheet.dismiss(); }
+        if(brushPicker!=null) brushPicker.dismiss();
         model.close();super.onDestroy();
     }
     @Override public void onConfigurationChanged(Configuration configuration) {
@@ -154,9 +157,20 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
         beforeEdit();
         if(NativeDoc.nSeek(model.h,f)) { refresh(false);if(showAssets&&landscape) applyAssets(); }
     }
-    private void setBrush() { canvas.brush(brushColor,brushWidth,erase,penOnly);state(drawing,!erase,true);state(erasing,erase,true);state(penInput,penOnly,true); }
+    private void setBrush() {
+        canvas.brush(brushId,brushColor,brushWidth,erase,penOnly);
+        String name=NativeDoc.nBrushName(brushId,false);
+        drawing.setContentDescription(erase?"Draw with "+name:"Draw brush: "+name+"; tap to choose");
+        state(drawing,!erase,true);state(erasing,erase,true);state(penInput,penOnly,true);
+    }
+    private void drawMode() {
+        if(erase) { erase=false;setBrush(); }
+        else openBrushPicker();
+    }
 
     void configureLayout(Configuration configuration) {
+        boolean reopenBrushes=brushPicker!=null&&brushPicker.isShowing();
+        if(reopenBrushes) brushPicker.dismiss();
         if(sheet!=null) { sheet.setOnDismissListener(null);sheet.dismiss();sheet=null; }
         if(canvas.getParent()!=null) ((ViewGroup)canvas.getParent()).removeView(canvas);
         landscape=configuration.orientation==Configuration.ORIENTATION_LANDSCAPE;
@@ -205,10 +219,11 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
         add(shell,timeline,-1,-2,0);
         setContentView(shell);
         setBrush();refresh(true);applyAssets();
+        if(reopenBrushes) openBrushPicker();
     }
     private void buildDock() {
         dock=landscape?column():row();dock.setBackgroundColor(PANEL);dock.setPadding(dp(6),dp(5),dp(3),dp(4));
-        drawing=button("Draw","Draw brush",()->{ erase=false;setBrush(); });
+        drawing=button("Draw ▾","Draw brush",this::drawMode);
         erasing=button("Erase","Eraser",()->{ erase=true;setBrush(); });
         penInput=button("Pen only","Only pen draws",()->{
             beforeEdit();penOnly=!penOnly;getPreferences(MODE_PRIVATE).edit().putBoolean("penOnly",penOnly).apply();
@@ -289,6 +304,89 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
             .setItems(new String[]{"Blank", "Copy current drawing"},(d,i)->{
                 beforeEdit();if(NativeDoc.nFrame(model.h,i==1)) changed();else rejected();
             }).setNegativeButton("Cancel",null).show();
+    }
+    private void openBrushPicker() {
+        beforeEdit();
+        if(brushPicker!=null&&brushPicker.isShowing()) return;
+        Dialog picker=new Dialog(this);
+        brushPicker=picker;
+        LinearLayout body=column();
+        body.setPadding(dp(13),dp(11),dp(13),dp(10));body.setBackground(round(PANEL,LINE,14));
+        LinearLayout header=row();
+        LinearLayout title=column();title.setGravity(Gravity.CENTER_VERTICAL);
+        TextView heading=label("Brushes",19,TEXT);heading.setTypeface(null,Typeface.BOLD);title.addView(heading);
+        TextView current=label("Current: "+NativeDoc.nBrushName(brushId,false),11,SUB);
+        current.setSingleLine(true);current.setEllipsize(TextUtils.TruncateAt.END);title.addView(current);
+        weight(header,title);
+        add(header,button("×","Close brushes",picker::dismiss),46,44,0);
+        add(body,header,-1,50,5);
+
+        HorizontalScrollView bar=new HorizontalScrollView(this);
+        bar.setHorizontalScrollBarEnabled(false);
+        LinearLayout chips=row();bar.addView(chips);add(body,bar,-1,48,8);
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout list=column();scroll.addView(list);weight(body,scroll);
+
+        final String[] names={"All","Sketch","Ink","Markers"};
+        for(int i=0;i<names.length;i++) {
+            final int group=i-1;
+            TextView chip=button(names[i],"Brush category: "+names[i],()->{
+                brushGroup=group;
+                for(int j=0;j<chips.getChildCount();j++) {
+                    View v=chips.getChildAt(j);v.setSelected(j-1==brushGroup);
+                    state((TextView)v,v.isSelected(),true);
+                }
+                loadBrushRows(list,picker);scroll.scrollTo(0,0);
+            });
+            chip.setSelected(group==brushGroup);state(chip,chip.isSelected(),true);
+            add(chips,chip,-2,44,4);
+        }
+        loadBrushRows(list,picker);
+        picker.setContentView(body);
+        picker.setCanceledOnTouchOutside(true);
+        picker.setOnDismissListener(d->{ if(brushPicker==picker) brushPicker=null; });
+        Window w=picker.getWindow();
+        if(w!=null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            w.setGravity(landscape?(Gravity.RIGHT|Gravity.CENTER_VERTICAL):Gravity.BOTTOM);
+            w.setDimAmount(.32f);
+        }
+        picker.show();
+        if(w!=null) {
+            int height=getResources().getDisplayMetrics().heightPixels;
+            w.setLayout(landscape?Math.min(dp(360),getResources().getDisplayMetrics().widthPixels):-1,
+                        landscape?Math.min(dp(570),Math.max(dp(170),height-dp(42)))
+                                 :Math.min(dp(600),Math.round(height*.77f)));
+        }
+    }
+    private void loadBrushRows(LinearLayout list,Dialog picker) {
+        list.removeAllViews();
+        for(int id=0;id<NativeDoc.nBrushCount();id++) {
+            if(brushGroup>=0&&brushGroup!=NativeDoc.nBrushGroup(id)) continue;
+            final int choice=id;
+            boolean selected=id==brushId;
+            LinearLayout card=column();
+            card.setPadding(dp(9),dp(6),dp(9),dp(5));
+            card.setBackground(round(selected?0xff39314f:BUTTON,selected?ACCENT:LINE,10));
+            card.setFocusable(true);card.setSelected(selected);
+            String name=NativeDoc.nBrushName(id,false),detail=NativeDoc.nBrushName(id,true);
+            card.setContentDescription(name+", "+detail+(selected?", selected":""));
+            card.setOnClickListener(v->{
+                brushId=choice;erase=false;
+                getPreferences(MODE_PRIVATE).edit().putInt("lastBrush",choice).apply();
+                setBrush();picker.dismiss();
+            });
+            TextView title=label(name,14,TEXT);title.setTypeface(null,Typeface.BOLD);
+            title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            add(card,title,-1,21,0);
+            BrushSwatch sample=new BrushSwatch(this,id);
+            sample.setBackground(round(0xfff2edf8,0,6));
+            add(card,sample,-1,47,2);
+            TextView sub=label(detail,11,SUB);
+            sub.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            add(card,sub,-1,-2,0);
+            add(list,card,-1,-2,7);
+        }
     }
     private void inkMenu() {
         LinearLayout content=column();content.setPadding(dp(16),dp(8),dp(16),dp(12));

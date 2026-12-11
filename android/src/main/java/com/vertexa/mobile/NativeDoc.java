@@ -15,7 +15,11 @@ final class NativeDoc implements AutoCloseable {
     static native boolean nSeek(long h, int frame);
     static native boolean nUndo(long h, boolean redo);
     static native boolean nFrame(long h, boolean copy);
-    static native boolean nStart(long h, float width, int color, boolean erase);
+    static native int nBrushCount();
+    static native int nBrushGroup(int id);
+    static native String nBrushName(int id, boolean detail);
+    static native int[] nBrushPreview(int id);
+    static native boolean nStart(long h, int preset, float width, int color, boolean erase);
     static native boolean nSample(long h, float x, float y, float pressure);
     static native boolean nFinish(long h, boolean commit);
     static native int[] nScene(long h, int frame, boolean live);

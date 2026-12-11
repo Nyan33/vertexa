@@ -58,8 +58,19 @@ J(jintArray,nKeys)(JNIEnv *e,jclass c,jlong h) {
 J(jboolean,nSeek)(JNIEnv *e,jclass c,jlong h,jint f) { return mobile_seek(doc(h),f); }
 J(jboolean,nUndo)(JNIEnv *e,jclass c,jlong h,jboolean redo) { return mobile_undo(doc(h),redo); }
 J(jboolean,nFrame)(JNIEnv *e,jclass c,jlong h,jboolean copy) { return mobile_new_frame(doc(h),copy); }
-J(jboolean,nStart)(JNIEnv *e,jclass c,jlong h,jfloat width,jint col,jboolean erase) {
-    return mobile_brush_start(doc(h),width,color(col),erase);
+J(jint,nBrushCount)(JNIEnv *e,jclass c) { return mobile_preset_count(); }
+J(jint,nBrushGroup)(JNIEnv *e,jclass c,jint id) { return mobile_preset(id)->group; }
+J(jstring,nBrushName)(JNIEnv *e,jclass c,jint id,jboolean detail) {
+    const MobileBrushPreset *p=mobile_preset(id);
+    return label(e,detail?p->detail:p->name);
+}
+J(jintArray,nBrushPreview)(JNIEnv *e,jclass c,jint id) {
+    int32_t *p=NULL;
+    mobile_brush_preview(id,&p);
+    jintArray a=ints(e,p,(int)arrlen(p));arrfree(p);return a;
+}
+J(jboolean,nStart)(JNIEnv *e,jclass c,jlong h,jint preset,jfloat width,jint col,jboolean erase) {
+    return mobile_brush_start(doc(h),preset,width,color(col),erase);
 }
 J(jboolean,nSample)(JNIEnv *e,jclass c,jlong h,jfloat x,jfloat y,jfloat p) { return mobile_brush_sample(doc(h),x,y,p); }
 J(jboolean,nFinish)(JNIEnv *e,jclass c,jlong h,jboolean commit) { return mobile_brush_finish(doc(h),commit); }

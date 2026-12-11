@@ -1,11 +1,15 @@
 package com.vertexa.mobile;
 
+import android.app.Dialog;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
@@ -13,6 +17,7 @@ import android.view.ViewGroup;
 import android.widget.ScrollView;
 
 import java.io.File;
+import java.lang.reflect.Field;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** Runs in the signed preview process; tests isolated model/Canvas instances. */
@@ -48,7 +53,7 @@ public final class MobileSmoke extends Instrumentation {
             });
             c.measure(View.MeasureSpec.makeMeasureSpec(640,View.MeasureSpec.EXACTLY),
                       View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY));
-            c.layout(0,0,640,400);c.refresh(NativeDoc.nInfo(doc.h));c.brush(0xff302342,24,false,false);
+            c.layout(0,0,640,400);c.refresh(NativeDoc.nInfo(doc.h));c.brush(0,0xff302342,24,false,false);
 
             one(c,MotionEvent.ACTION_DOWN,0,pen,130,160,.12f);
             require(empty(doc),"Down mutates the document before commit");
@@ -106,7 +111,7 @@ public final class MobileSmoke extends Instrumentation {
             one(c,MotionEvent.ACTION_UP,0,finger,140,160,1);
             require(empty(doc),"Pinch left a phantom pen mark");
 
-            c.resetCamera();c.brush(0xff302342,24,false,true);
+            c.resetCamera();c.brush(0,0xff302342,24,false,true);
             one(c,MotionEvent.ACTION_DOWN,0,finger,140,160,1);
             one(c,MotionEvent.ACTION_UP,0,finger,140,160,1);
             require(empty(doc),"Finger drew in Pen only mode");
@@ -192,6 +197,105 @@ public final class MobileSmoke extends Instrumentation {
         require(dock.getScrollY()>0 && fit.getBottom()-dock.getScrollY()<=dock.getHeight(),
                 "Cannot scroll far enough to reach Fit");
     }
+    private static View findWithPrefix(View view,String prefix) {
+        CharSequence text=view.getContentDescription();
+        if(text!=null&&text.toString().startsWith(prefix)) return view;
+        if(view instanceof ViewGroup) {
+            ViewGroup group=(ViewGroup)view;
+            for(int i=0;i<group.getChildCount();i++) {
+                View found=findWithPrefix(group.getChildAt(i),prefix);
+                if(found!=null) return found;
+            }
+        }
+        return null;
+    }
+    private static Dialog picker(MainActivity app) throws Exception {
+        Field f=MainActivity.class.getDeclaredField("brushPicker");
+        f.setAccessible(true);
+        return (Dialog)f.get(app);
+    }
+    private static void brushPicker(MainActivity app) throws Exception {
+        android.content.SharedPreferences prefs=app.getPreferences(0);
+        int previous=prefs.getInt("lastBrush",-1);
+        try {
+            View root=phoneBounds(app,360,600,Configuration.ORIENTATION_PORTRAIT);
+            findControl(root,"Eraser").performClick();
+            require(findWithPrefix(root,"Draw with ")!=null,"Eraser does not offer a return to the last brush");
+            findWithPrefix(root,"Draw with ").performClick();
+            require(picker(app)==null,"Returning from eraser unexpectedly opened the picker");
+            require(findWithPrefix(root,"Draw brush: ").performClick(),"Active Draw did not open the picker");
+            Dialog sheet=picker(app);
+            require(sheet!=null&&sheet.isShowing()&&sheet.getWindow().getAttributes().gravity==Gravity.BOTTOM,
+                    "Brush picker did not become a portrait bottom sheet");
+            View dialog=sheet.getWindow().getDecorView();
+            require(findControl(dialog,"Brush category: Markers").performClick(),"Marker filter tap failed");
+            require(findWithPrefix(dialog,"Flex Nib,")==null,"Marker filter did not change the actual rows");
+            findControl(dialog,"Brush category: Ink").performClick();
+            require(findWithPrefix(dialog,"Flex Nib,").performClick(),"Could not select the Flex Nib on the real list");
+            require(prefs.getInt("lastBrush",-1)==3&&findWithPrefix(root,"Draw brush: Flex Nib")!=null,
+                    "Picker did not activate and remember the selected preset");
+            findControl(root,"Eraser").performClick();
+            findWithPrefix(root,"Draw with Flex Nib").performClick();
+            require(findWithPrefix(root,"Draw brush: Flex Nib")!=null,"Eraser replaced the chosen ink");
+            root=phoneBounds(app,640,300,Configuration.ORIENTATION_LANDSCAPE);
+            findWithPrefix(root,"Draw brush: Flex Nib").performClick();
+            Dialog side=picker(app);
+            require(side!=null&&side.isShowing()&&
+                    side.getWindow().getAttributes().gravity==(Gravity.RIGHT|Gravity.CENTER_VERTICAL),
+                    "Brush picker did not become a landscape side panel");
+            findControl(side.getWindow().getDecorView(),"Close brushes").performClick();
+            require(prefs.getInt("lastBrush",-1)==3,"Cancel changed the last brush");
+            selectedInk(app,prefs.getInt("lastBrush",0));
+        } finally {
+            if(picker(app)!=null) picker(app).dismiss();
+            if(previous<0) prefs.edit().remove("lastBrush").commit();
+            else prefs.edit().putInt("lastBrush",previous).commit();
+        }
+    }
+    private static void selectedInk(Context context,int chosen) {
+        try(NativeDoc doc=new NativeDoc()) {
+            EditorCanvas c=new EditorCanvas(context,doc,new EditorCanvas.Events() {
+                public void committed() {}
+                public void rejected() { throw new AssertionError("Chosen nib could not draw"); }
+                public boolean playing() { return false; }
+            });
+            measure(c,320,220);c.refresh(NativeDoc.nInfo(doc.h));c.brush(chosen,0xff603455,30,false,true);
+            float x=c.getWidth()*.30f,y=c.getHeight()*.50f,end=c.getWidth()*.70f;
+            int pen=MotionEvent.TOOL_TYPE_STYLUS;
+            one(c,MotionEvent.ACTION_DOWN,0,pen,x,y,.16f);
+            require(NativeDoc.nScene(doc.h,1,true)[0]==InkPath.NIB,"Live stroke ignored the selected nib");
+            one(c,MotionEvent.ACTION_CANCEL,0,pen,x,y,0);
+            require(empty(doc),"Cancel committed a picked brush");
+            one(c,MotionEvent.ACTION_DOWN,0,pen,x,y,.16f);
+            for(int i=1;i<12;i++)
+                one(c,MotionEvent.ACTION_MOVE,0,pen,x+(end-x)*i/12,y,.16f+.065f*i);
+            one(c,MotionEvent.ACTION_UP,0,pen,end,y,0);
+            int[] packet=NativeDoc.nScene(doc.h,1,false);
+            require(packet[0]==InkPath.NIB&&packet[4]==0&&packet[1]==0xff603455,"Commit changed the chosen tip or ink color");
+            float min=Float.MAX_VALUE,max=0;
+            for(int i=11;i<packet.length;i+=3) {
+                float r=Float.intBitsToFloat(packet[i]);min=Math.min(r,min);max=Math.max(r,max);
+            }
+            require(max>min*1.5f,"Pressure didn't change the selected nib width");
+            File path=new File(context.getCacheDir(),"mobile-brush-smoke.vxa");
+            require(NativeDoc.nSave(doc.h,path.toString()),"Could not save chosen nib");
+            try(NativeDoc again=new NativeDoc()) {
+                require(NativeDoc.nLoad(again.h,path.toString())==null&&
+                        java.util.Arrays.equals(packet,NativeDoc.nScene(again.h,1,false)),
+                        "VXA reopen lost nib shape or color");
+            } finally { path.delete(); }
+            require(NativeDoc.nUndo(doc.h,false)&&empty(doc),"Chosen nib wasn't one undoable stroke");
+        }
+        // Prove the preview emits visible pixels with the real Canvas ink path.
+        BrushSwatch sample=new BrushSwatch(context,chosen);measure(sample,240,54);
+        Bitmap bmp=Bitmap.createBitmap(sample.getWidth(),sample.getHeight(),Bitmap.Config.ARGB_8888);
+        sample.draw(new Canvas(bmp));
+        int painted=0;
+        for(int x=0;x<bmp.getWidth();x++) for(int y=0;y<bmp.getHeight();y++)
+            if((bmp.getPixel(x,y)>>>24)>0) painted++;
+        bmp.recycle();
+        require(painted>100,"Nib preview was blank");
+    }
     @Override public void onCreate(Bundle arg) { super.onCreate(arg);start(); }
     @Override public void onStart() {
         AtomicReference<Throwable> error=new AtomicReference<>();
@@ -201,7 +305,7 @@ public final class MobileSmoke extends Instrumentation {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             MainActivity editor=app;
             runOnMainSync(()->{
-                try { ink(getTargetContext());demo();smallWorkspace(editor); }
+                try { ink(getTargetContext());demo();smallWorkspace(editor);brushPicker(editor); }
                 catch(Throwable failure) { error.set(failure); }
             });
         } catch(Throwable failure) {
@@ -214,7 +318,7 @@ public final class MobileSmoke extends Instrumentation {
         }
         Bundle result=new Bundle();
         if(error.get()==null) {
-            result.putString("stream","\nPASS: stylus down, history, pressure, palm/Cancel, eraser, Pen only, pinch, Undo/Redo, frames, VXA save/reopen, animated rig, Frame Picker, 240dp header, collapsed stepping, 300dp landscape dock\n");
+            result.putString("stream","\nPASS: stylus down, history, pressure, palm/Cancel, eraser, Pen only, pinch, Undo/Redo, frames, VXA save/reopen, animated rig, Frame Picker, 240dp header, collapsed stepping, 300dp landscape dock, real categorized brush picker, nib pressure/cancel/save and visible swatches\n");
             finish(android.app.Activity.RESULT_OK,result);
         } else {
             result.putString("stream","\nFAIL: "+android.util.Log.getStackTraceString(error.get())+"\n");

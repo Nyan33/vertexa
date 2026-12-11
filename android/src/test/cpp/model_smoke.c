@@ -2,10 +2,49 @@
 #include <assert.h>
 #include "model.h"
 
+static void brushes(void) {
+    assert(mobile_preset_count()>=6);
+    int seen=0;
+    for (int id=0;id<mobile_preset_count();id++) {
+        const MobileBrushPreset *p=mobile_preset(id);
+        seen|=1<<p->group;
+        int32_t *preview=NULL;mobile_brush_preview(id,&preview);
+        assert(arrlen(preview)>6 && (int)((u32)preview[1]>>24)==(int)lroundf(p->alpha*255));
+        assert((p->options.tip==TIP_ROUND)==(preview[0]==3));
+        if (p->options.tip!=TIP_ROUND) assert(preview[0]==6 && preview[4]==(p->options.tip==TIP_SQUARE));
+        arrfree(preview);
+        MobileDoc *m=mobile_create();
+        assert(mobile_brush_start(m,id,30,hex(0x541931),false));
+        assert(mobile_brush_sample(m,50,80,.1f) && !mobile_brush_finish(m,false));
+        assert(!mobile_undo(m,false));
+        assert(!arrlen(doc_drawing_at(m->doc,doc_active(m->doc),1)->items));
+        assert(mobile_brush_start(m,id,30,hex(0x541931),false));
+        for (int i=0;i<8;i++) assert(mobile_brush_sample(m,30+10*i,70,.1f));
+        for (int i=8;i<17;i++) assert(mobile_brush_sample(m,30+10*i,70,.93f));
+        assert(mobile_brush_finish(m,true));
+        Item *it=&doc_drawing_at(m->doc,doc_active(m->doc),1)->items[0];
+        assert(it->tip==p->options.tip && it->angle==p->options.angle && col_rgb(it->color)==0x541931);
+        float lo=1e6f,hi=0;
+        for(int i=1;i+1<arrlen(it->pts);i++) { lo=MIN(lo,it->pts[i].r);hi=MAX(hi,it->pts[i].r); }
+        if (p->options.pressure) assert(hi>lo*1.35f);
+        else assert(fabsf(arrlast(it->pts).r-it->pts[0].r)<.01f);
+        int32_t *before=NULL,*after=NULL;
+        char err[160];
+        mobile_scene(m,1,&before);
+        assert(doc_save(m->doc,"mobile-brush-test.vxa"));
+        Doc *open=doc_load("mobile-brush-test.vxa",err,sizeof(err));assert(open);remove("mobile-brush-test.vxa");
+        mobile_replace(m,open);mobile_scene(m,1,&after);
+        assert(arrlen(before)==arrlen(after)&&!memcmp(before,after,arrlen(before)*sizeof(*before)));
+        arrfree(before);arrfree(after);mobile_destroy(m);
+    }
+    assert(seen==7);
+}
+
 int main(void) {
+    brushes();
     MobileDoc *m=mobile_create();
     assert(m && mobile_last_frame(m)==1);
-    assert(mobile_brush_start(m,20,hex(0x302342),false));
+    assert(mobile_brush_start(m,0,20,hex(0x302342),false));
     assert(mobile_brush_sample(m,50,50,.12f));
     int32_t *p=NULL;
     mobile_scene(m,1,&p);
@@ -54,5 +93,5 @@ int main(void) {
     assert(id && sound_get(id)->size==sizeof(encoded) && !memcmp(sound_get(id)->data,encoded,sizeof(encoded)));
     assert(arrlen(open->bones)==arrlen(d->bones) && arrlen(open->warps)==arrlen(d->warps));
     doc_free(open);mobile_destroy(m);
-    puts("PASS: shared brush pressure, snapshots, duplicate/blank frames, posed drawing packets, Graphic switch timing and VXA rig/audio roundtrip");
+    puts("PASS: six real brush profiles and previews, pressure, snapshots, duplicate/blank frames, posed drawing packets, Graphic switch timing and VXA rig/audio roundtrip");
 }

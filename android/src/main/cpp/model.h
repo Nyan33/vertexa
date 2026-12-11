@@ -14,7 +14,18 @@ typedef struct {
 MobileDoc *mobile_create(void);
 void mobile_destroy(MobileDoc *m);
 void mobile_replace(MobileDoc *m, Doc *d);
-bool mobile_brush_start(MobileDoc *m, float size, Color color, bool erase);
+enum { MOBILE_BRUSH_SKETCH, MOBILE_BRUSH_INK, MOBILE_BRUSH_MARKER };
+typedef struct {
+    const char *name, *detail;
+    int group;
+    BrushOpts options;
+    float alpha;
+} MobileBrushPreset;
+
+int mobile_preset_count(void);
+const MobileBrushPreset *mobile_preset(int id);
+BrushOpts mobile_preset_options(int id, float size, Color color, bool erase);
+bool mobile_brush_start(MobileDoc *m, int preset, float size, Color color, bool erase);
 bool mobile_brush_sample(MobileDoc *m, float x, float y, float pressure);
 bool mobile_brush_finish(MobileDoc *m, bool commit);
 bool mobile_seek(MobileDoc *m, int frame);
@@ -27,5 +38,6 @@ int mobile_last_frame(MobileDoc *m);
 void mobile_path_setup(MobileDoc *m);
 void mobile_scene(MobileDoc *m, int frame, int32_t **packet);
 void mobile_live(MobileDoc *m, int32_t **packet);
+void mobile_brush_preview(int preset, int32_t **packet);
 
 #endif

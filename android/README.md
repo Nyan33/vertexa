@@ -14,7 +14,13 @@ projects while testing this preview.
 - **Landscape:** the same tools move to a slim dock on the right. Timeline remains
   below the stage. **Library** is an independent panel on the right. On the phone it
   is a sheet at the bottom, not a layer menu.
-- Brush **Ink** changes color/size; **Fit** restores the camera. Two fingers
+- Tap **Draw ▾** while drawing to open **Brushes**. From Erase, the first tap
+  returns to the last brush; tap again to browse. Sketch, Ink and Markers have
+  live stroke samples drawn by the same native BrushBuilder and Canvas code as the
+  stage. The last choice survives a restart. **Ink** still changes color/size;
+  picking a brush does not reset them. These are built-in vector tips (no SUT,
+  stamp or texture import on mobile).
+- **Fit** restores the camera. Two fingers
   pan/zoom without committing a mark. **Pen only** uses a finger for navigation
   instead of ink, while a stylus and its eraser tip work normally.
 - On contact, Android forwards the initial point and batched MotionEvent

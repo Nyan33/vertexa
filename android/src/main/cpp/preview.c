@@ -1,6 +1,6 @@
 #include "model.h"
 
-enum { GROUP=1, END=2, STROKE=3, FILL=4, BITMAP=5 };
+enum { GROUP=1, END=2, STROKE=3, FILL=4, BITMAP=5, NIB=6 };
 enum { PACKET_LIMIT=1500000 };
 typedef struct { int32_t **v; Doc *d; } Writer;
 typedef struct { Mat parent, pose; const Warp *warp; const WarpKey *key; } Space;
@@ -23,10 +23,25 @@ static void stroke(Writer w,const Stroke *it,Space s) {
     const SPt *p=brush_resample(it,5);
     int n=(int)MIN(arrlen(p),PACKET_LIMIT/3);
     if (n<1) return;
-    put(w,STROKE);put(w,argb(it->color));put(w,it->erase);put(w,n);
+    // Express the path in unit-circle / unit-square nib space. Canvas
+    // sweeps that shape and applies this same affine to the outline, so an
+    // existing rotated or scaled Graphic keeps its correct nib proportions.
+    Mat world=mat_mul(s.pose,s.parent);
+    bool nib=it->tip==TIP_OVAL || it->tip==TIP_SQUARE;
+    Mat shape={world.a,world.b,world.c,world.d,0,0};
+    shape=mat_mul(shape,mat_rot(it->angle));
+    if (it->tip==TIP_OVAL) shape=mat_mul(shape,mat_scale(1,CLAMP(it->aspect,.05f,4)));
+    nib=nib && fabsf(mat_det(shape))>.00001f;
+    put(w,nib?NIB:STROKE);put(w,argb(it->color));put(w,it->erase);put(w,n);
+    Mat inv=mat_id();
     float radius=mat_scalef(s.parent)*mat_scalef(s.pose);
+    if (nib) {
+        put(w,it->tip==TIP_SQUARE);
+        putf(w,shape.a);putf(w,shape.b);putf(w,shape.c);putf(w,shape.d);
+        inv=mat_inv(shape);radius=1;
+    }
     for (int i=0;i<n;i++) {
-        V2 at=point(s,v2(p[i].x,p[i].y));
+        V2 at=mat_ap(inv,point(s,v2(p[i].x,p[i].y)));
         putf(w,at.x);putf(w,at.y);putf(w,MAX(.05f,p[i].r*radius));
     }
 }
@@ -123,4 +138,19 @@ void mobile_live(MobileDoc *m,int32_t **p) {
     Stroke live;bb_live(&m->brush,&live);
     // An eraser preview is displayed as a cursor, not destructive paint.
     if (!live.erase) stroke((Writer){p,m->doc},&live,(Space){.parent=mat_id(),.pose=mat_inv(m->input_space)});
+}
+
+
+// This is a real ink stroke (same Builder and packet as on stage), just
+// sampled along a fixed curve with a low-high-low pressure gesture.
+void mobile_brush_preview(int preset,int32_t **p) {
+    Builder b;
+    bb_begin(&b,mobile_preset_options(preset,19,hex(0x342b44),false));
+    for (int i=0;i<=80;i++) {
+        float t=i/80.f;
+        bb_add(&b,17+206*t,28 + 9*sinf(2*VX_PI*(t+.12f)),.19f+.80f*sinf(VX_PI*t),0);
+    }
+    Stroke it=bb_finish(&b);
+    stroke((Writer){p,NULL},&it,(Space){.parent=mat_id(),.pose=mat_id()});
+    item_free(&it);
 }

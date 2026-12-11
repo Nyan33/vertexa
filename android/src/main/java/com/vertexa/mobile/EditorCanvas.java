@@ -6,9 +6,6 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.PorterDuff;
-import android.graphics.PorterDuffXfermode;
 import android.view.MotionEvent;
 import android.view.View;
 import android.util.LruCache;
@@ -20,16 +17,15 @@ final class EditorCanvas extends View implements InkContacts.Handler {
     final InkContacts contacts;
     private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
     private final Matrix bitmapMatrix=new Matrix();
-    private final Path path=new Path();
+    private final InkPath ink=new InkPath();
     private final float[] matrixValues={0,0,0,0,0,0,0,0,1};
-    private final PorterDuffXfermode clear=new PorterDuffXfermode(PorterDuff.Mode.CLEAR);
     private final LruCache<Integer,Bitmap> bitmaps=new LruCache<Integer,Bitmap>(32*1024*1024) {
         @Override protected int sizeOf(Integer id,Bitmap b) { return b.getByteCount(); }
     };
     private int[] scene=new int[0], onion=new int[0];
     private int w=1280,h=720,bg=Color.WHITE,frame=1;
     private float startX,startY,panX,panY,scale=1,zoom=1,inkX,inkY;
-    private int tint=0xff252035;
+    private int tint=0xff252035, preset;
     private float width=16;
     boolean eraser, showOnion;
     private boolean marking, temporaryErase;
@@ -41,8 +37,8 @@ final class EditorCanvas extends View implements InkContacts.Handler {
         setFocusable(true);setContentDescription("Drawing canvas");
         setBackgroundColor(0xff171923);
     }
-    void brush(int color,float size,boolean erase,boolean stylusOnly) {
-        tint=color;width=size;eraser=erase;contacts.penOnly=stylusOnly;
+    void brush(int brushId,int color,float size,boolean erase,boolean stylusOnly) {
+        preset=brushId;tint=color;width=size;eraser=erase;contacts.penOnly=stylusOnly;
     }
     void resetCamera() { zoom=1;panX=panY=0;updateCamera();invalidate(); }
     void refresh(int[] info) {
@@ -86,36 +82,8 @@ final class EditorCanvas extends View implements InkContacts.Handler {
                     matrixValues[3]=y;matrixValues[4]=d;matrixValues[5]=ty;
                     bitmapMatrix.setValues(matrixValues);p.setAlpha(alpha);c.drawBitmap(b,bitmapMatrix,p);p.setAlpha(255);
                 }
-            } else if(op==3||op==4) {
-                p.setColor(packet[i++]);boolean erase=packet[i++]!=0;int n=packet[i++];
-                if(erase) p.setXfermode(clear);
-                path.rewind();
-                if(op==4) {
-                    path.setFillType(Path.FillType.EVEN_ODD);
-                    for(int j=0;j<n;j++) {
-                        float x=f(packet[i++]),y=f(packet[i++]);
-                        if(packet[i++]!=0) { if(j>0) path.close();path.moveTo(x,y); }
-                        else path.lineTo(x,y);
-                    }
-                    if(n>0) path.close();
-                } else {
-                    path.setFillType(Path.FillType.WINDING);
-                    float px=0,py=0,pr=0;
-                    for(int j=0;j<n;j++) {
-                        float x=f(packet[i++]),y=f(packet[i++]),r=f(packet[i++]);
-                        if(j>0) {
-                            float dx=x-px,dy=y-py,len=(float)Math.hypot(dx,dy);
-                            if(len>.001f) {
-                                float nx=-dy/len,ny=dx/len;
-                                path.moveTo(px+nx*pr,py+ny*pr);path.lineTo(px-nx*pr,py-ny*pr);
-                                path.lineTo(x-nx*r,y-ny*r);path.lineTo(x+nx*r,y+ny*r);path.close();
-                            }
-                        }
-                        path.addCircle(x,y,r,Path.Direction.CW);
-                        px=x;py=y;pr=r;
-                    }
-                }
-                c.drawPath(path,p);p.setXfermode(null);
+            } else if(op==InkPath.STROKE||op==InkPath.FILL||op==InkPath.NIB) {
+                i=ink.draw(c,p,op,packet,i);
             } else break;
         }
         c.restoreToCount(base);
@@ -146,7 +114,7 @@ final class EditorCanvas extends View implements InkContacts.Handler {
         float xx=(x-startX)/scale,yy=(y-startY)/scale;
         if(xx<0||yy<0||xx>w||yy>h) return false;
         temporaryErase=eraserTip;
-        marking=NativeDoc.nStart(doc.h,width,tint,eraser||eraserTip);
+        marking=NativeDoc.nStart(doc.h,preset,width,tint,eraser||eraserTip);
         if(!marking) events.rejected();
         return marking;
     }

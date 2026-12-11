@@ -58,14 +58,38 @@ static bool edit_layer(MobileDoc *m,Mat *inv) {
     *inv=mat_inv(pose[rig_layer_bone(&d->scene,l,(int)arrlen(d->bones))].delta);
     return true;
 }
-bool mobile_brush_start(MobileDoc *m,float size,Color color,bool erase) {
+// IDs are stable because the phone remembers a preset across app restarts.
+static const MobileBrushPreset presets[] = {
+    {"Ink Pen", "Pressure-sensitive • round", MOBILE_BRUSH_INK,
+     {.size=1,.smoothing=7,.pressure=true,.curve={2,{0,1},{.12f,1}},.tip=TIP_ROUND,.aspect=1}, 1},
+    {"Sketch Pencil", "Light construction lines", MOBILE_BRUSH_SKETCH,
+     {.size=.50f,.smoothing=4,.pressure=true,.curve={3,{0,.55f,1},{.19f,.44f,1}},.tip=TIP_ROUND,.aspect=1}, .62f},
+    {"Fineliner", "Fine, even lines • fixed width", MOBILE_BRUSH_INK,
+     {.size=.38f,.smoothing=20,.tip=TIP_ROUND,.aspect=1}, 1},
+    {"Flex Nib", "Angled oval • tapered ends", MOBILE_BRUSH_INK,
+     {.size=1.18f,.smoothing=18,.pressure=true,.curve={2,{0,1},{.15f,1}},.tip=TIP_OVAL,.aspect=.30f,
+      .angle=-.70f,.taper_s=.33f,.taper_e=.80f}, 1},
+    {"Chisel Marker", "Square nib • translucent", MOBILE_BRUSH_MARKER,
+     {.size=.84f,.smoothing=13,.tip=TIP_SQUARE,.aspect=1,.angle=-.48f}, .43f},
+    {"Round Marker", "Broad translucent coverage", MOBILE_BRUSH_MARKER,
+     {.size=1.26f,.smoothing=28,.pressure=true,.curve={2,{0,1},{.56f,1}},.tip=TIP_ROUND,.aspect=1}, .31f},
+};
+int mobile_preset_count(void) { return COUNT(presets); }
+const MobileBrushPreset *mobile_preset(int id) { return &presets[id>=0&&id<COUNT(presets)?id:0]; }
+BrushOpts mobile_preset_options(int id,float size,Color color,bool erase) {
+    const MobileBrushPreset *p=mobile_preset(erase?0:id);
+    BrushOpts o=p->options;
+    o.size *= CLAMP(size,1,160);o.unit=1;
+    o.color=col_alpha(color,p->alpha);
+    o.erase=erase;
+    return o;
+}
+bool mobile_brush_start(MobileDoc *m,int preset,float size,Color color,bool erase) {
     mobile_brush_finish(m,false);
     if (!edit_layer(m,&m->input_space) || !isfinite(size)) return false;
     m->stroke_layer=m->doc->scene.active;
     m->stroke_frame=m->doc->scene.frame;
-    bb_begin(&m->brush,(BrushOpts){.size=CLAMP(size,1,160),.unit=1,.smoothing=7,
-        .pressure=true,.curve={2,{0,1},{.12f,1}},.tip=TIP_ROUND,.aspect=1,
-        .color=color,.erase=erase});
+    bb_begin(&m->brush,mobile_preset_options(preset,size,color,erase));
     return true;
 }
 bool mobile_brush_sample(MobileDoc *m,float x,float y,float p) {
