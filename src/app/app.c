@@ -1102,6 +1102,7 @@ void app_frame(void) {
         home_frame(full);
     } else android_workspace(full);
     toast_overlay(full);
+    settings_window();
     save_prompt();
     return;
 #endif

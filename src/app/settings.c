@@ -6,6 +6,10 @@
 // (built-in and user presets plus the theme in use, marked "@"; colors are role=RRGGBB pairs, so files
 // written by older builds keep working when roles are added).
 #include "app/app.h"
+#ifdef __ANDROID__
+#include "app/android_workspace.h"
+#include "audio/audio.h"
+#endif
 #include "platform/platform.h"
 #include "sokol/sokol_app.h"
 #include <ctype.h>
@@ -250,6 +254,9 @@ static void lsave_profile(char *name) {
 
 static struct {
     int page;
+#ifdef __ANDROID__
+    int touch_page;
+#endif
     bool prefs_dirty;
     int cap_act, cap_slot;        // Keyboard: binding waiting for keys (-1: none)
     float key_scroll;
@@ -292,7 +299,13 @@ static void prefs_load(void) {
         else if (!strcmp(key, "pen_eraser_tool")) app.pen_eraser_tool = v != 0;
         else if (!strcmp(key, "gpu_low")) app.gpu_low = v != 0;
         else if (!strcmp(key, "size_fixed")) app.size_fixed = v != 0;
-        else if (!strcmp(key, "msaa")) app.msaa = (int)v == 1 || (int)v == 2 || (int)v == 4 ? (int)v : 8;
+        else if (!strcmp(key, "msaa")) {
+#ifdef __ANDROID__
+            app.msaa = CLAMP((int)v, 1, 4);
+#else
+            app.msaa = (int)v == 1 || (int)v == 2 || (int)v == 4 ? (int)v : 8;
+#endif
+        }
         else if (!strcmp(key, "stage_res")) app.stage_res = CLAMP((int)v, 25, 100);
         else if (!strcmp(key, "stats")) app.stats = v != 0;
     }
@@ -308,23 +321,46 @@ void settings_load(void) {
     layouts_load();
     char dir[1024];
     if (plat_config_path("recovery", dir, sizeof(dir)) && plat_count_files(dir, "*.vxa") > 0)
+#ifdef __ANDROID__
+        app_toast("Recovery copies are kept in Vertexa's private storage");
+#else
         app_toast("Recovery copies from an earlier session are kept, see Settings > General > Open folder");
+#endif
 }
 
-void settings_open(int page) { app.settings = true; P.page = CLAMP(page, 0, SET_COUNT - 1); }
+void settings_open(int page) {
+    app.settings = true;
+    P.page = CLAMP(page, 0, SET_COUNT - 1);
+#ifdef __ANDROID__
+    if (P.page != SET_PERFORMANCE && P.page != SET_THEME) P.page = SET_GENERAL;
+    P.touch_page = 0;
+#endif
+}
 
 /* ── layout helpers ── */
 
 static float RY;   // layout cursor of the page
+#ifdef __ANDROID__
+enum { TOUCH_SETTING_H = 88 };
+#endif
 
 // a setting: title and a one-line description on the left, its control (cw wide) on the right
 static Rect row(Rect c, const char *title, const char *desc, float cw) {
+#ifdef __ANDROID__
+    font_draw_in(ui.dl, F_UI_MED, rect(c.x, RY, c.w, 18), ALIGN_LEFT, title, C_TX);
+    if (desc) font_draw_in(ui.dl, F_SMALL, rect(c.x, RY + 19, c.w, 16), ALIGN_LEFT, desc, C_TX2);
+    Rect ctl = {c.x, RY + 37, c.w, 44};
+    RY += TOUCH_SETTING_H;
+    dl_rect(ui.dl, rect(c.x, RY - 2, c.w, 1), C_LINE);
+    return ctl;
+#else
     font_draw_in(ui.dl, F_UI_MED, rect(c.x, RY, c.w - cw - 24, 18), ALIGN_LEFT, title, C_TX);
     if (desc) font_draw_in(ui.dl, F_UI, rect(c.x, RY + 21, c.w - cw - 24, 16), ALIGN_LEFT, desc, C_TX3);
     Rect ctl = {c.x + c.w - cw, RY + 4, cw, 30};
     RY += 62;
     dl_rect(ui.dl, rect(c.x, RY - 14, c.w, 1), C_LINE);
     return ctl;
+#endif
 }
 static int pick(const int *vals, int n, int v) { for (int i = 0; i < n; i++) if (vals[i] == v) return i; return 0; }
 static void dim(Rect r) { dl_rrect(ui.dl, r, 7, col_a(C_S2, 0xb0)); }
@@ -348,6 +384,11 @@ static void general_page(Rect c) {
     int i = pick(every_v, 5, app.autosave_min), ni = ui_segmented(ui_id("pref-autosave"), ctl, every, 5, i);
     if (ni != i) { app.autosave_min = every_v[ni]; prefs_changed(); }
 
+#ifdef __ANDROID__
+    ctl = row(c, "Recovery copies", "Keep a spare copy in private app storage", 300);
+    i = pick(every_v, 4, app.recovery_min); ni = ui_segmented(ui_id("pref-recovery"), ctl, every, 4, i);
+    if (ni != i) { app.recovery_min = every_v[ni]; prefs_changed(); }
+#else
     ctl = row(c, "Recovery copies", "A spare copy in case Vertexa closes unexpectedly", 300);
     Rect seg = {ctl.x, ctl.y, ctl.w - 96, ctl.h};
     i = pick(every_v, 4, app.recovery_min); ni = ui_segmented(ui_id("pref-recovery"), seg, every, 4, i);
@@ -357,20 +398,29 @@ static void general_page(Rect c) {
         if (plat_config_path("recovery", dir, sizeof(dir)) && plat_mkdirs(dir)) plat_open_folder(dir);
     }
 
+#endif
+
     static const char *undo[] = {"50", "100", "200", "400"};
     static const int undo_v[] = {50, 100, 200, 400};
-    ctl = row(c, "Undo steps", "More steps keep more of your history in memory", 300);
+    ctl = row(c, "Undo steps", "More steps use more memory", 300);
     i = pick(undo_v, 4, app.undo_steps); ni = ui_segmented(ui_id("pref-undo"), ctl, undo, 4, i);
     if (ni != i) { app.undo_steps = undo_v[ni]; prefs_changed(); }
 
+#ifndef __ANDROID__
     static const char *sizes[] = {"90%", "100%", "110%", "125%", "150%"};
     static const int sizes_v[] = {90, 100, 110, 125, 150};
     ctl = row(c, "Interface size", "On top of the Windows display scaling", 300);
     i = pick(sizes_v, 5, (int)roundf(app.ui_zoom * 100)); ni = ui_segmented(ui_id("pref-zoom"), ctl, sizes, 5, i);
     if (ni != i) { app.ui_zoom = sizes_v[ni] / 100.0f; prefs_changed(); }
 
+#endif
+
     static const char *bsize[] = {"Follows zoom", "Fixed on screen"};
+#ifdef __ANDROID__
+    ctl = row(c, "Brush size", "Choose how zoom affects the brush", 300);
+#else
     ctl = row(c, "Brush size", "Follows zoom: a stroke is as wide in the drawing at any zoom", 300);
+#endif
     ni = ui_segmented(ui_id("pref-bsize"), ctl, bsize, 2, app.size_fixed);
     if (ni != app.size_fixed) { app.size_fixed = ni; prefs_changed(); }
 
@@ -378,11 +428,22 @@ static void general_page(Rect c) {
     ctl = row(c, "Pen eraser end", "What turning the pen around does", 300);
     ni = ui_segmented(ui_id("pref-eraser"), ctl, eraser, 2, app.pen_eraser_tool);
     if (ni != app.pen_eraser_tool) { app.pen_eraser_tool = ni; prefs_changed(); }
+#ifdef __ANDROID__
+    static const char *scrub[] = {"Off", "On"};
+    ctl = row(c, "Scrub audio", "Listen while moving through frames", 300);
+    ni = ui_segmented(ui_id("pref-audio"), ctl, scrub, 2, app.scrub_audio);
+    if (ni != app.scrub_audio) {
+        app.scrub_audio = ni;
+        if (!app.scrub_audio && !app.playing) audio_stop();
+        prefs_changed();
+    }
+#endif
 }
 
 /* ── Performance ── */
 
 static void perf_page(Rect c) {
+#ifndef __ANDROID__
     if (!P.gpu_known) {
         P.gpu_known = true;
         if (!plat_gpu_info(P.gpu, sizeof(P.gpu), &P.vram)) { snprintf(P.gpu, sizeof(P.gpu), "Unknown"); P.vram = 0; }
@@ -399,34 +460,54 @@ static void perf_page(Rect c) {
         else app_toast("Windows didn't accept the graphics card choice");
     }
 
+#endif
     static const char *mode[] = {"Full", "Low memory"};
     Rect ctl = row(c, "GPU mode", "Low memory: no anti-aliasing, the stage at 75%", 300);
     int ni = ui_segmented(ui_id("pref-gpu"), ctl, mode, 2, app.gpu_low);
     if (ni != app.gpu_low) { app.gpu_low = ni; prefs_changed(); }
 
+#ifdef __ANDROID__
+    const char *aa[4] = {"Off"};
+    const char *labels[] = {"2×", "3×", "4×"};
+    int aa_v[4] = {1}, naa = 1;
+    for (int q = 2; q <= 4; q++) {
+        if (gfx_target_samples(q) != q) continue;
+        aa[naa] = labels[q - 2]; aa_v[naa++] = q;
+    }
+    ctl = row(c, "Stage anti-aliasing", "Smoother edges use more GPU memory", 300);
+    int i = pick(aa_v, naa, gfx_target_samples(app.msaa));
+    ni = ui_segmented(ui_id("pref-msaa"), ctl, aa, naa, app.gpu_low ? 0 : i);
+#else
     static const char *aa[] = {"Off", "2\xC3\x97", "4\xC3\x97", "8\xC3\x97"};
     static const int aa_v[] = {1, 2, 4, 8};
     ctl = row(c, "Stage anti-aliasing", "Smoother edges while you work (exports use 8\xC3\x97)", 300);
     int i = pick(aa_v, 4, app.msaa);
     ni = ui_segmented(ui_id("pref-msaa"), ctl, aa, 4, app.gpu_low ? 0 : i);
+#endif
     if (app.gpu_low) dim(ctl);
     else if (ni != i) { app.msaa = aa_v[ni]; prefs_changed(); }
 
     static const char *res[] = {"50%", "75%", "100%"};
     static const int res_v[] = {50, 75, 100};
+#ifdef __ANDROID__
+    ctl = row(c, "Stage resolution", "Lower uses less GPU memory", 300);
+#else
     ctl = row(c, "Stage resolution", "Lower is lighter on 4K screens and weak graphics cards", 300);
+#endif
     i = pick(res_v, 3, app.stage_res);
     ni = ui_segmented(ui_id("pref-res"), ctl, res, 3, app.gpu_low ? 1 : i);
     if (app.gpu_low) dim(ctl);
     else if (ni != i) { app.stage_res = res_v[ni]; prefs_changed(); }
 
     static const char *stats[] = {"Hide", "Show"};
-    ctl = row(c, "Performance overlay", "Frame rate and stage timings in the corner of the stage", 300);
+    ctl = row(c, "Performance overlay", "Show frame rate and stage timings", 300);
     ni = ui_segmented(ui_id("pref-stats"), ctl, stats, 2, app.stats);
     if (ni != app.stats) { app.stats = ni; prefs_changed(); }
 
+#ifndef __ANDROID__
     font_draw_in(ui.dl, F_UI, rect(c.x, RY, c.w, 18), ALIGN_LEFT,
                  "The graphics card choice is the same one Windows keeps in Settings \xE2\x80\xBA Display \xE2\x80\xBA Graphics.", C_TX3);
+#endif
 }
 
 /* ── Keyboard ── */
@@ -721,11 +802,76 @@ static void layout_page(Rect c) {
 
 /* ── the window ── */
 
+#ifdef __ANDROID__
+static void touch_theme(Rect c) {
+    for (int i = 0; i < COUNT(BUILTIN); i++) {
+        const ThemePreset *p = &BUILTIN[i];
+        Rect b = rect(c.x, RY + 14, c.w, TOUCH_SETTING_H - 28);
+        bool on = matches(p);
+        if (ui_text_button(ui_idi("theme-touch", i), b, p->name, on)) apply(p);
+        for (int j = 0; j < 3; j++) {
+            V2 pos = v2(b.x + 19 + 17 * j, b.y + b.h / 2);
+            dl_circle(ui.dl, pos, 6, hex(p->rgb[j == 0 ? TC_BG : j == 1 ? TC_S4 : TC_AC]));
+            dl_circle_border(ui.dl, pos, 6, 1, C_LINE2);
+        }
+        RY += TOUCH_SETTING_H;
+    }
+}
+
+static bool touch_settings_window(void) {
+    static const int pages[] = {SET_GENERAL, SET_PERFORMANCE, SET_THEME};
+    static const char *titles[] = {"General", "Performance", "Theme"};
+    const float w = MIN(640, ui.w - 24), h = MIN(690, ui.h - 24);
+    Rect r = {(ui.w - w) / 2, (ui.h - h) / 2, w, h};
+    dl_rect(ui.dl, rect(0, 0, ui.w, ui.h), hexa(0x000000, 0x80));
+    dl_rrect(ui.dl, r, 12, C_S1);
+    dl_rrect_border(ui.dl, r, 12, 1, C_LINE2);
+    Rect head = cut_top(&r, 48);
+    bool close = android_button(ui_id("settings-close"), cut_left(&head, 48), IC_BACK, false);
+    font_draw_in(ui.dl, F_TITLE, head, ALIGN_LEFT, "Settings", C_TX);
+    Rect tabs = rect_inset(cut_top(&r, 44), 12, 0);
+    int selection = pick(pages, COUNT(pages), P.page);
+    int next = ui_segmented(ui_id("touch-settings-tab"), tabs, titles, COUNT(pages), selection);
+    if (next != selection) { P.page = pages[next]; P.touch_page = 0; }
+
+    Rect nav = rect_inset(cut_bottom(&r, 48), 12, 2);
+    Rect body = rect_inset(r, 16, 8);
+    int rows = MAX(1, (int)floorf(body.h / TOUCH_SETTING_H));
+    // Lay out only whole rows to keep every control fully tappable in split screen.
+    body.h = rows * TOUCH_SETTING_H;
+    RY = body.y - rows * P.touch_page * TOUCH_SETTING_H;
+    const float start = RY;
+    dl_push_clip(ui.dl, body);
+    if (P.page == SET_GENERAL) general_page(body);
+    else if (P.page == SET_PERFORMANCE) perf_page(body);
+    else touch_theme(body);
+    dl_pop_clip(ui.dl);
+
+    int total_rows = (int)((RY - start) / TOUCH_SETTING_H);
+    int page_count = MAX(1, (total_rows + rows - 1) / rows);
+    P.touch_page = CLAMP(P.touch_page, 0, page_count - 1);
+    if (page_count > 1) {
+        Rect prev = cut_left(&nav, 90), more = cut_right(&nav, 90);
+        char label[32]; snprintf(label, sizeof(label), "%d / %d", P.touch_page + 1, page_count);
+        font_draw_in(ui.dl, F_MONO, nav, ALIGN_CENTER, label, C_TX2);
+        if (P.touch_page > 0 && ui_text_button(ui_id("touch-pref-prev"), prev, "Previous", true)) P.touch_page--;
+        if (P.touch_page + 1 < page_count && ui_text_button(ui_id("touch-pref-next"), more, "Next", true)) P.touch_page++;
+        if (rect_has(body, ui.in.mouse) && ui.in.wheel_y != 0)
+            P.touch_page = CLAMP(P.touch_page + (ui.in.wheel_y > 0 ? -1 : 1), 0, page_count - 1);
+    }
+    return close;
+}
+#endif
+
 void settings_window(void) {
     if (!app.settings) return;
     // Esc first leaves a text field, a preset name or a key capture; only a later Esc closes the window
     bool esc_closes = ui.in.key_pressed[SAPP_KEYCODE_ESCAPE] && !ui.focus && !ui.popup && !S.naming && !LY.naming && P.cap_act < 0;
     ui_overlay(true);
+#ifdef __ANDROID__
+    ui.modal = true;
+    bool close = touch_settings_window();
+#else
     const float W = 900, NAV = 200;
     float H = MIN(690, ui.h - 24);
     Rect r = {roundf((ui.w - W) / 2), roundf(MAX(12, (ui.h - H) / 2)), W, H};
@@ -768,6 +914,7 @@ void settings_window(void) {
     default: theme_page(c); break;
     }
     dl_pop_clip(ui.dl);
+#endif
     ui_overlay(false);
 
     if (!ui.in.down[0] && !ui.focus) {   // after a drag ends, not on every frame of it

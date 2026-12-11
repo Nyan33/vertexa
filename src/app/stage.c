@@ -419,6 +419,16 @@ static void breadcrumbs(Rect r) {
     }
 }
 
+static void drawing_cursor(Rect stage, V2 p, float radius) {
+    ui_overlay(true);
+    dl_push_clip(ui.dl, stage);
+    dl_circle_border(ui.dl, p, radius + 1, 1, hexa(0xffffff, 0x99));
+    dl_circle_border(ui.dl, p, radius, 1, hexa(0x000000, 0xcc));
+    if (radius > 5) dl_rect(ui.dl, rect(p.x - 0.5f, p.y - 0.5f, 1, 1), hex(0x000000));
+    dl_pop_clip(ui.dl);
+    ui_overlay(false);
+}
+
 void stage_ui(Rect r) {
     bool resized = r.w != S.r.w || r.h != S.r.h;
     S.r = r;
@@ -529,7 +539,17 @@ void stage_ui(Rect r) {
     breadcrumbs(r);
     dl_pop_clip(ui.dl);
 
-    // cursor
+    // Mobile touch coordinates (including tool taps) are also stored in
+    // ui.in.mouse. They do not represent a hovering drawing cursor.
+#ifdef __ANDROID__
+    if (S.pen_drawing && S.drawing && !pan_mode && !S.panning && !app_modal() &&
+        rect_has(r, ui.in.mouse) && arrlen(S.b.pts)) {
+        // Use the claimed contact's tip, not the current tool button. This
+        // includes an inverted stylus and the width produced by pressure.
+        float radius = MAX(2.0f, arrlast(S.b.pts).r / st_unit());
+        drawing_cursor(r, ui.in.mouse, radius);
+    }
+#else
     if (re.hover || S.drawing) {
         if (pan_mode || S.panning) ui_cursor(S.panning ? CUR_GRAB : CUR_HAND);
         else if (t == 'Z') ui_cursor(ui.in.mods & MOD_ALT ? CUR_ZOOM_OUT : CUR_ZOOM_IN);
@@ -541,17 +561,11 @@ void stage_ui(Rect r) {
         else if (app_tool_paints(t)) {
             ui.hide_cursor = true;
             float sz = t == 'E' ? app.eraser_size : t == 'Y' ? app.pencil_size : app.brush_size;
-            V2 m = ui.in.mouse;
-            ui_overlay(true);
-            dl_push_clip(ui.dl, r);
             float rad = MAX(2.0f, sz / 2 * st_size_unit() / st_unit());   // the size as it will land on the stage
-            dl_circle_border(ui.dl, m, rad + 1, 1, hexa(0xffffff, 0x99));
-            dl_circle_border(ui.dl, m, rad, 1, hexa(0x000000, 0xcc));
-            if (rad > 5) dl_rect(ui.dl, rect(m.x - 0.5f, m.y - 0.5f, 1, 1), hex(0x000000));
-            dl_pop_clip(ui.dl);
-            ui_overlay(false);
+            drawing_cursor(r, ui.in.mouse, rad);
         }
     }
+#endif
 
     if (has_cam) {
         dl_rrect(ui.dl, cb, 7, S.cam_view ? C_AC : cre.hover ? C_S3 : C_S1);

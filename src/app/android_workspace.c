@@ -25,7 +25,7 @@ static void color_button(Rect r) {
 static void top_bar(Rect r, bool tablet) {
     dl_rect(ui.dl, r, C_S1);
     dl_rect(ui.dl, rect(r.x, r.y + r.h - 1, r.w, 1), C_LINE);
-    float pitch = MIN(48, r.w / (tablet ? 8 : 7));
+    float pitch = MIN(48, r.w / (tablet ? 9 : 8));
     if (android_button(ui_id("touch-home"), cut_left(&r, pitch), IC_BACK, false)) {
         text_finish(true);
         app_close_tab(app.tab); // prompt if dirty; closing the last tab opens Home
@@ -38,6 +38,10 @@ static void top_bar(Rect r, bool tablet) {
     if (android_button(ui_id("touch-library"), cut_right(&r, pitch), IC_FOLDER, false)) sheet = SHEET_LIBRARY;
     if (tablet) color_button(cut_right(&r, pitch));
     if (android_button(ui_id("touch-options"), cut_right(&r, pitch), IC_SLIDERS, false)) sheet = SHEET_OPTIONS;
+    if (android_button(ui_id("touch-settings"), cut_right(&r, pitch), IC_GEAR, false)) {
+        text_finish(true);
+        settings_open(SET_GENERAL);
+    }
     if (r.w > 106) {
         dl_push_clip(ui.dl, r);
         font_draw_in(ui.dl, F_UI_MED, rect_inset(r, 12, 0), ALIGN_LEFT, app.doc->name, C_TX2);

@@ -32,6 +32,7 @@
 #undef STB_DS_IMPLEMENTATION
 
 #include "app/android_workspace.h"
+#include "sokol/sokol_app.h"
 #include "platform/android_input.h"
 #include "render/scene.h"
 
@@ -116,6 +117,62 @@ static void tap(float x, float y) {
     tick(); // layout after a navigation or save/close
 }
 
+// Inspect the dark half of the two-tone cursor that was really submitted
+// to the overlay's draw list. A selection/swatches use different colors.
+static float contact_ring_radius(void) {
+    for (ptrdiff_t i = 0; i < arrlen(ui.over.v); i++) {
+        const Vtx *v = &ui.over.v[i];
+        if (v->k[0] == K_RRECT && v->p[3] == 1 && v->col == hexa(0x000000, 0xcc)) return v->p[0];
+    }
+    return 0;
+}
+
+static void cursor_contact(void) {
+    float size = app.brush_size, erase_size = app.eraser_size;
+    bool pressure = app.brush_pressure;
+    Curve curve = app.curve;
+    app.brush_size = 100;
+    app.eraser_size = 40;
+    app.brush_pressure = true;
+    app.curve = (Curve){2, {0, 1}, {0, 1}};
+    Rect r = stage_rect();
+    PenSample p = {r.x + r.w/2, r.y + r.h/2, .15f, 0, false};
+    ui.in.mouse = v2(p.x, p.y);
+    ui.in.mouse_inside = true;
+    tick();
+    assert(contact_ring_radius() == 0); // touch position or stylus hover alone
+    assert(pen(PEN_DOWN, &p)); tick();
+    float thin = contact_ring_radius();
+    assert(thin > 0);
+    p.pressure = .98f;
+    for (int i = 0; i < 10; i++) { p.x += 3; assert(pen(PEN_MOVE, &p)); }
+    tick();
+    assert(contact_ring_radius() > thin + 1);
+    assert(pen(PEN_UP, NULL)); tick();
+    assert(contact_ring_radius() == 0); // drawing doesn't imply hover afterwards
+    app_undo();
+
+    p.eraser = true;
+    assert(app.tool == 'B' && pen(PEN_DOWN, &p)); tick();
+    float inverted = contact_ring_radius();
+    assert(inverted >= 2); // hardware eraser while Brush is still selected
+    vx_android_drop_pen();
+    // Two-finger navigation discards the provisional contact before moving.
+    vx_android_navigate(p.x, p.y, 1, 2, 1.03f); tick();
+    assert(contact_ring_radius() == 0 && !stage_pen_active());
+    stage_fit();
+    tick();
+    app.brush_size = size; app.eraser_size = erase_size;
+    app.brush_pressure = pressure; app.curve = curve;
+}
+
+static void back(void) {
+    // The NativeActivity bridge delivers Android Back as Esc while modal.
+    ui.in.key_pressed[SAPP_KEYCODE_ESCAPE] = true;
+    tick();
+    ui.in.key_pressed[SAPP_KEYCODE_ESCAPE] = false;
+    tick();
+}
 static void stroke(void) {
     Rect r = stage_rect();
     PenSample p = {r.x + r.w/2, r.y + r.h/2, .8f, 0, false};
@@ -141,6 +198,8 @@ static void recent_preview(int x, int y) {
 static void exercise(void) {
     app_init(); stage_init(); app_close_tab(0); tick();
     assert(app.home);
+    tap(314,48); assert(app.settings && app_modal());
+    back(); assert(!app.settings && app.home);
     tap(100,185); tap(190,389);  // Custom
     assert(ui.popup == ui_id("size-pad"));
     tap(65,345); tap(175,345); tap(275,345); tap(275,495); // 123, Done
@@ -149,10 +208,30 @@ static void exercise(void) {
     tap(100,185); tap(100,255);  // FNF character
     tap(266,125); assert(opens == 1);
     tap(95,125); assert(!app.home && app.doc->w == 1280);
+    cursor_contact();
     stroke(); assert(arrlen(st_drawing(false)->items) == 1);
+    int base_layer = doc_active(app.doc)->id;
+    const u32 version = app.doc->version;
+    tap(112,h-115);  // protection: the last layer cannot be deleted
+    assert(!ui.popup && arrlen(app.doc->scene.layers) == 1 && app.doc->version == version);
     tap(69,h-115); assert(arrlen(app.doc->scene.layers) == 2);
+    int upper = doc_active(app.doc)->id;
+    stroke(); assert(arrlen(st_drawing(false)->items) == 1);
+    tap(112,h-115); assert(ui.popup == ui_id("touch-delete-layer"));
+    tap(137,h-172); assert(!ui.popup && doc_layer(app.doc, upper));
+    tap(112,h-115); assert(ui.popup); back();
+    assert(!ui.popup && doc_layer(app.doc, upper));
+    tap(112,h-115); tap(280,h-172);
+    assert(arrlen(app.doc->scene.layers) == 1 && !doc_layer(app.doc, upper));
+    assert(doc_active(app.doc)->id == base_layer);
+    tap(168,24);
+    assert(arrlen(app.doc->scene.layers) == 2 && doc_active(app.doc)->id == upper);
+    assert(arrlen(st_drawing(false)->items) == 1);
+    // Undo the test stroke before continuing the drawing regression below.
+    tap(168,24); assert(!st_drawing(false) || !arrlen(st_drawing(false)->items));
     stroke(); assert(arrlen(st_drawing(false)->items) == 1);
     tap(69,h-162); assert(app.tool == 'E');
+    assert(contact_ring_radius() == 0); // selecting Eraser is not a drawing contact
     stroke(); assert(arrlen(st_drawing(false)->items) == 2 && st_drawing(false)->items[1].erase);
     tap(168,24); assert(arrlen(st_drawing(false)->items) == 1);
     tap(216,24); assert(arrlen(st_drawing(false)->items) == 2);
@@ -178,7 +257,25 @@ static void exercise(void) {
     tap(65,305); assert(!app.home && arrlen(app.doc->scene.layers) == 2);
     assert(arrlen(st_drawing(false)->items) == 2);
 
+    // Folder deletion keeps the nested artwork and preserves hierarchy on undo.
+    app_commit();
+    int child = doc_active(app.doc)->id;
+    int folder = doc_add_layer(app.doc, LT_FOLDER, "Folder")->id;
+    doc_move_layers(app.doc, &child, 1, folder, 1);
+    doc_tl(app.doc)->active = folder;
+    tick();
+    assert(doc_layer(app.doc, child)->parent == folder);
+    tap(112,h-115); tap(280,h-172);
+    assert(!doc_layer(app.doc, folder) && doc_layer(app.doc, child)->parent == 0);
+    tap(168,24); assert(doc_layer(app.doc, child)->parent == folder);
+    tap(168,24); assert(!doc_layer(app.doc, folder) && arrlen(app.doc->scene.layers) == 2);
+
     w = 1280; h = 800; tick(); assert(stage_rect().w == 1232);
+    tap(w-168,24); assert(app.settings);
+    tap(840,125);  // Theme
+    tap(640,291); assert(col_rgb(C_AC) == 0x7c8cff);
+    tap(640,203); assert(col_rgb(C_AC) == 0xff5a36);
+    tap(344,79); assert(!app.settings);
     tap(w-72,24); assert(android_sheet_open()); // tablet: color before Library
     tap(w-24,22); assert(!android_sheet_open());
     w = 320; h = 280; tick();
@@ -190,6 +287,21 @@ static void exercise(void) {
     tap(150,207); assert(app.alpha > .3f && app.alpha < .6f);
     tap(285,245); tap(34,246); assert(app.stroke == app.swatches[7]);
     tap(296,22); assert(!android_sheet_open());
+
+    tap(220,24); assert(app.settings); // compact phone Settings gear
+    assert(!pen(PEN_DOWN, &p));
+    tap(103,173); assert(app.autosave_min == 1);
+    tap(256,244);  // next setting: Recovery
+    tap(132,173); assert(app.recovery_min == 1);
+    tap(160,84);   // Performance tab
+    tap(240,173); assert(app.gpu_low);
+    back(); assert(!app.settings && !app.home);
+    app.autosave_min = app.recovery_min = 0; app.gpu_low = false;
+    settings_load();
+    assert(app.autosave_min == 1 && app.recovery_min == 1 && app.gpu_low);
+    tap(220,24); assert(app.settings);
+    tap(160,84); tap(85,173); assert(!app.gpu_low);
+    tap(34,36); assert(!app.settings); // back button at smallest screen
 
     w = 320; h = 600; tick(); stroke();
     tap(22,24); assert(app_modal());
@@ -217,5 +329,5 @@ int main(int argc, char **argv) {
     exercise();
     font_shutdown(); gfx_shutdown(); sg_shutdown();
     eglDestroyContext(egl,ctx); eglDestroySurface(egl,surface); eglTerminate(egl);
-    puts("PASS: native Home, touch editor, HSVA, layers, history, VXA save, thumbnails and reopen");
+    puts("PASS: native Home, touch editor, settings, contact-only cursor, HSVA, layer delete/reparent, history and VXA reopen");
 }

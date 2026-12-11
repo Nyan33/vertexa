@@ -22,6 +22,9 @@ on arm64-v8a or x86_64). It can sit alongside the earlier Java prototype in
 - The **top-left arrow** closes the project, asking about unsaved changes.
   The two curved arrows undo and redo. **Sliders** open Properties, and the
   **folder** at the top right opens the project Library (symbols and images).
+  The **gear** on Home or in the editor opens app-wide **Settings**. Use
+  **Previous** and **Next** to page through settings on a small screen.
+  Changes persist on this device.
 - The tool dock sits above the timeline on portrait phones and on the right
   in landscape or on a tablet. Tap the active **brush** for presets, or the
   **six dots** for more tools. Tap the **color circle** at the end of the phone
@@ -33,7 +36,9 @@ on arm64-v8a or x86_64). It can sit alongside the earlier Java prototype in
   on the device and pen.
 - **Timeline:** the stack button expands or collapses the layer/frame grid.
   Short landscape windows start with playback controls only. **+** adds a
-  vector layer. Use previous/play/next for transport, the filmstrip for
+  vector layer. Select a layer and tap the **trash** beside **+** to delete
+  it. The last layer stays, and deleting a folder keeps its child layers.
+  **Undo** restores the whole deletion. Use previous/play/next for transport, the filmstrip for
   frames, keys and tweens, and overlapping squares for onion skinning.
 
 This is a preview, not full desktop parity. There is no Android text keyboard

@@ -224,14 +224,13 @@ static Rect mobile_start(Rect r) {
     float lw = split ? clampf(r.w * .4f, 256, 336) : r.w - 2 * pad;
     float lx = r.x + pad, y = r.y + pad;
     bool short_window = r.h < 455;
-    if (!short_window || split) {
-        float h = short_window ? 40 : 52;
-        // Share the original launcher artwork with the splash instead of
-        // rasterizing a second Bézier mark on the Android UI thread.
-        dl_image(ui.dl, rect(lx, y, h, h), logo_view(256), hex(0xffffff), 0, 0, 1, 1);
-        font_draw_in(ui.dl, F_DISPLAY, rect(lx + h + 14, y, lw - h - 14, h), ALIGN_LEFT, "Vertexa", C_TX);
-        y += h + (short_window ? 16 : 28);
-    }
+    float h = short_window ? 44 : 52;
+    // Use the launcher mark already shared with the splash.
+    dl_image(ui.dl, rect(lx, y, h, h), logo_view(256), hex(0xffffff), 0, 0, 1, 1);
+    font_draw_in(ui.dl, F_DISPLAY, rect(lx + h + 14, y, lw - h - 62, h), ALIGN_LEFT, "Vertexa", C_TX);
+    if (android_button(ui_id("home-settings"), rect(lx + lw - 48, y, 48, h), IC_GEAR, false))
+        settings_open(SET_GENERAL);
+    y += h + (short_window ? 12 : 28);
     float bw = (lw - 8) * .5f;
     const char *create = font_width(F_UI_MED, "New animation") <= bw - 52 ? "New animation" : "New";
     if (big_button(ui_id("home-new"), rect(lx, y, bw, 48), create, IC_PLUS, true)) new_document();

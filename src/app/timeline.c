@@ -298,6 +298,19 @@ static void layer_drag(Rect r, int *rows, int nrows) {
     T.lpress = 0; T.ldragging = false;
 }
 
+static bool can_delete_layers(void) {
+    return arrlen(T.lsel) > 0 && arrlen(T.lsel) < arrlen(doc_tl(app.doc)->layers);
+}
+
+static void delete_selected_layers(void) {
+    if (!can_delete_layers()) return;
+    int ids[256], k = 0;
+    for (ptrdiff_t i = 0; i < arrlen(T.lsel) && k < COUNT(ids); i++) ids[k++] = T.lsel[i];
+    app_commit();
+    for (int i = 0; i < k; i++) doc_delete_layer(app.doc, ids[i]);
+    lsel_only(doc_tl(app.doc)->active);
+}
+
 static void layer_menu(void) {
     if (!ui_popup_begin(ui_id("layer-menu"), rect(ui.popup_anchor.x, ui.popup_anchor.y, 240, 10 + 28 * 8 + 9 * 3))) return;
     Doc *d = app.doc;
@@ -352,13 +365,7 @@ static void layer_menu(void) {
     ui_menu_sep();
     char del[48];
     snprintf(del, sizeof(del), n > 1 ? "Delete %d Layers" : "Delete Layer", n);
-    if (ui_menu_item(del, NULL, n > 0 && n < (int)arrlen(doc_tl(d)->layers), false)) {
-        int ids[256], k = 0;
-        for (ptrdiff_t i = 0; i < arrlen(T.lsel) && k < 256; i++) ids[k++] = T.lsel[i];
-        app_commit();
-        for (int i = 0; i < k; i++) doc_delete_layer(app.doc, ids[i]);
-        lsel_only(doc_tl(app.doc)->active);
-    }
+    if (ui_menu_item(del, NULL, can_delete_layers(), false)) delete_selected_layers();
     ui_popup_end();
 }
 
@@ -812,6 +819,52 @@ static void grid(Rect fr, int *rows, int nrows) {
 
 #ifdef __ANDROID__
 static bool expanded;
+static void touch_delete_layer(Rect b) {
+    UiId id = ui_id("touch-delete-layer");
+    bool enabled = can_delete_layers();
+    if (enabled) {
+        if (android_button(id, b, IC_TRASH, ui_popup_is_open(id))) {
+            if (ui_popup_is_open(id)) ui_close_popup();
+            else ui_open_popup(id, b);
+        }
+    } else icon_draw(ui.dl, IC_TRASH, v2(b.x + b.w / 2, b.y + b.h / 2), ICON_L, false, C_TX3);
+
+    if (ui_popup_is_open(id) && (ui.in.key_pressed[SAPP_KEYCODE_ESCAPE] || !enabled)) ui_close_popup();
+    const float h = 132;
+    if (!ui_popup_begin(id, rect(b.x, b.y - h - 4, MIN(290, ui.w - 24), h))) return;
+    char title[48];
+    int n = (int)arrlen(T.lsel);
+    snprintf(title, sizeof(title), n > 1 ? "Delete %d layers?" : "Delete layer?", n);
+    ui_menu_header(title);
+    Rect name = rect_inset(ui_menu_row(24), 8, 0);
+    dl_push_clip(ui.dl, name);
+    Layer *layer = doc_active(app.doc);
+    if (n == 1 && layer) font_draw_in(ui.dl, F_UI_MED, name, ALIGN_LEFT, layer->name, C_TX);
+    else font_draw_in(ui.dl, F_UI_MED, name, ALIGN_LEFT, "Selected layers", C_TX);
+    dl_pop_clip(ui.dl);
+    Timeline *tl = doc_tl(app.doc);
+    bool keep_children = false;
+    for (int i = 0; i < arrlen(tl->layers); i++) {
+        const Layer *l = &tl->layers[i];
+        if (l->parent && lsel_index(l->parent) >= 0 && lsel_index(l->id) < 0) { keep_children = true; break; }
+    }
+    font_draw_in(ui.dl, F_SMALL, rect_inset(ui_menu_row(22), 8, 0), ALIGN_LEFT,
+                 keep_children ? "Unselected child layers will be kept." : "You can undo this.", C_TX2);
+    Rect buttons = rect_inset(ui_menu_row(52), 4, 2);
+    float half = buttons.w / 2;
+    bool cancel = ui_text_button(ui_id("touch-layer-cancel"), rect_inset(cut_left(&buttons, half), 3, 0), "Cancel", false);
+    bool confirm = ui_text_button(ui_id("touch-layer-confirm"), rect_inset(buttons, 3, 0), "Delete", true);
+    ui_popup_end();
+    if (cancel || confirm) ui_close_popup();
+    if (confirm) {
+        app_play(false);
+        text_finish(true);
+        delete_selected_layers();
+        clear_frames();
+        select_clear();
+    }
+}
+
 float android_timeline_height(void) {
     // In a short landscape window keep playback accessible without crowding the
     // stage. The layers button restores the real ruler and frame grid.
@@ -820,7 +873,7 @@ float android_timeline_height(void) {
     return clampf(h, 114, ui.h - 154);
 }
 static void touch_transport(Rect r) {
-    float pitch = MIN(46, r.w / 7);
+    float pitch = MIN(46, r.w / 8);
     if (android_button(ui_id("touch-layers"), cut_left(&r, pitch), IC_STACK, expanded)) expanded = !expanded;
     if (android_button(ui_id("new-layer"), cut_left(&r, pitch), IC_PLUS, false)) {
         app_play(false);
@@ -832,6 +885,7 @@ static void touch_transport(Rect r) {
         T.sy = 0;
         if (ui.h < 450) expanded = true;
     }
+    touch_delete_layer(cut_left(&r, pitch));
     if (android_button(ui_id("touch-onion"), cut_right(&r, pitch), IC_ONION, app.doc->onion_on))
         app.doc->onion_on = !app.doc->onion_on;
     Rect add = cut_right(&r, pitch);
