@@ -99,7 +99,7 @@ void context_bar(Rect r) {
         c_slider("Size", &app.pencil_size, 1, 20, "%d");
         break;
     }
-    case 'T': c_hint("Click to place text, or click existing text on this layer to edit."); break;
+    case 'T': c_hint(text_editing() ? "Type on stage. Click outside or Ctrl+Enter to finish. Esc cancels." : "Click the stage to type, or click existing text to edit."); break;
     case 'E': c_slider("Size", &app.eraser_size, 2, 200, "%d"); break;
     case 'C': {
         static const char *modes[] = {"Trim multiple", "Trim first", "Delete whole strokes"};
@@ -172,11 +172,16 @@ static void set_from_hsv(void) { Color c = color_from_hsv(app.hue, app.sat, app.
 // with vectors selected, a new color goes onto them as it changes (Umoupen); one undo step per drag
 static bool recolor_open;
 static void recolor(void) {
+    if (text_editing()) {
+        if (!app.color_target) text_set_color(col_alpha(app_color(),app.alpha));
+        return;
+    }
     if (!strchr("VAQL", app.tool) || app.tool == 0) return;
     if (select_recolor(col_alpha(app_color(), app.alpha), app.color_target, !recolor_open)) recolor_open = true;
 }
 
 void color_panel(Rect r) {
+    text_color_panel(r);
     if (!ui.in.down[0]) recolor_open = false;
     sync_hsv();
     dl_rect(ui.dl, rect(r.x, r.y + r.h - 1, r.w, 1), C_LINE);
@@ -1516,7 +1521,11 @@ static void props_tab(Rect r) {
     dl_push_clip(ui.dl, view);
     float y = r.y + 16 - scroll, fx = r.x + 16 + 92, fw = r.w - 32 - 92;
     Item *it = select_count() == 1 ? select_first() : NULL;
-    if (it && it->kind == IT_TEXT) {
+    if (text_editing()) {
+        section(&y,r,"Text");
+        y+=text_properties(rect(r.x+16,y,r.w-32,106));
+        it=NULL;
+    } else if (it && it->kind == IT_TEXT) {
         section(&y, r, "Text");
         char size[32];
         snprintf(size, sizeof(size), "%.0f px", it->text_size);

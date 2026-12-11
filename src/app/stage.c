@@ -449,7 +449,9 @@ void stage_ui(Rect r) {
     bool cam_edit = al && al->type == LT_CAMERA && !app.doc->nedit;   // the camera layer is active: the stage moves the camera
     if (t != 'C' || pan_mode || S.panning || cam_edit || app_modal()) trim_cancel();
     if (t != 'M' || pan_mode || S.panning || cam_edit || app_modal() || app.doc->nedit) rig_cancel();
-    if (!pan_mode && !S.panning && cam_edit && t != 'Z') camera_tool(&re);
+    bool text_consumed = text_stage_input(&re,r);
+    if (text_consumed) {}
+    else if (!pan_mode && !S.panning && cam_edit && t != 'Z') camera_tool(&re);
     else if (!pan_mode && !S.panning) {
         switch (t) {
         case 'B': case 'Y': case 'E':
@@ -504,6 +506,7 @@ void stage_ui(Rect r) {
     dl_push_clip(ui.dl, r);
     camera_overlay(r, cam_edit);
     if (cam_edit) {}
+    else if (text_editing()) text_stage_overlay();
     else if (t == 'V' || t == 'A' || t == 'Q' || t == 'L') select_overlay();
     if (t == 'C' && !cam_edit) trim_overlay();
     if (t == 'M' && !cam_edit && !app.doc->nedit) rig_overlay();
@@ -514,7 +517,7 @@ void stage_ui(Rect r) {
     if (re.hover || S.drawing) {
         if (pan_mode || S.panning) ui_cursor(S.panning ? CUR_GRAB : CUR_HAND);
         else if (t == 'Z') ui_cursor(ui.in.mods & MOD_ALT ? CUR_ZOOM_OUT : CUR_ZOOM_IN);
-        else if (t == 'T') ui_cursor(SAPP_MOUSECURSOR_IBEAM);
+        else if (t == 'T' || text_editing()) ui_cursor(SAPP_MOUSECURSOR_IBEAM);
         else if (t == 'I') ui_cursor(CUR_EYEDROPPER);
         else if (t == 'K') ui_cursor(CUR_BUCKET);
         else if (t == 'N' || t == 'R' || t == 'O') ui_cursor(SAPP_MOUSECURSOR_CROSSHAIR);
@@ -620,10 +623,13 @@ int stage_lists(DrawList **out, int cap) {
         }
     }
 
+    S.F.preview_drawing=text_stage_preview(&S.F.preview_layer,&S.F.preview_frame);
     render_timeline(&S.F, d, t, t->frame, em, 1, 0, 0, false);
+    S.F.preview_drawing=NULL;
+    S.F.preview_layer=NULL;
 
     DrawList *dl = frame_dl(&S.F);
-    if (!app.playing) select_render(dl, em);
+    if (!app.playing && !text_editing()) select_render(dl, em);
     if (S.drawing) {
         Stroke live;
         bb_live(&S.b, &live);

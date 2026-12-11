@@ -62,8 +62,11 @@ static void cubic(V2 **poly, V2 a, V2 c, V2 d, V2 b, float eps2, int level) {
 
 static void finish_contour(V2 **poly, int **starts, int start) {
     int end = (int)arrlen(*poly);
-    if (start < end - 1 && (*poly)[start].x == (*poly)[end - 1].x && (*poly)[start].y == (*poly)[end - 1].y)
-        arrsetlen(*poly, --end);
+    if (start < end - 1 && (*poly)[start].x == (*poly)[end - 1].x && (*poly)[start].y == (*poly)[end - 1].y) {
+        // stb_ds evaluates its length argument more than once.
+        --end;
+        arrsetlen(*poly, end);
+    }
     if (end - start >= 3) arrput(*starts, start);
     else if (end != start) arrsetlen(*poly, start);
 }

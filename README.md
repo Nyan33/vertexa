@@ -72,9 +72,12 @@ animate poses. See the [Character Rig guide](docs/character-rig.md) for workflow
 
 ## Text (T)
 
-Set a **Fill** color, then press **T** and click a vector layer on the Stage to place text.
-Use **Enter** for a new line and **Ctrl+Enter** or **Apply** to commit. Double-click with
-Selection, or use **Properties > Edit Text**, to revise it. **Q** transforms the object.
+Press **T**, click the Stage on an editable vector layer, and type directly on the Stage.
+Click inside the frame to position the caret or drag to select text. **Enter** adds a
+new line; click outside or use **Ctrl+Enter** to commit, and **Esc** to cancel.
+Set the font and size in **Properties** and use the fill color controls while editing.
+Click existing text with **T** or double-click it with Selection to revise it.
+**Q** transforms the object.
 Use a new keyframe for a text change that shouldn't affect the rest of the exposure.
 
 Text stays editable and renders as vector outlines in the Stage and exports. The three

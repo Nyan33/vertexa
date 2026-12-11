@@ -1,12 +1,14 @@
 // .vxa files: a small versioned binary format. Written to a temp file and renamed, so a crash never
 // leaves a half-written document behind.
 #include "doc/doc.h"
+#include "doc/text.h"
 #include "platform/platform.h"
 #include <windows.h>
 
 #define VXA_MAGIC 0x32415856u   // "VXA2"
 #define VXA_VERSION 10u  // 10: editable text; 9: live IK and corrective Warp; 8: Warp; 7: rig.
 #define VXA_WITHOUT_RIG 6u
+#define TEXT_OUTLINE_REV 1u  // item header byte 7: outline corners preserved (old v10 wrote zero)
 
 typedef struct { u8 *p; size_t n; } Buf;
 static void put(Buf *b, const void *src, size_t n) { memcpy(arraddnptr(b->p, n), src, n); }
@@ -80,7 +82,7 @@ bool doc_save(Doc *d, const char *path) {
         put32(&b, (u32)arrlen(dr->items));
         for (ptrdiff_t k = 0; k < arrlen(dr->items); k++) {
             Item *it = &dr->items[k];
-            u8 hdr[8] = {it->kind, it->erase, it->tip, it->texture, it->flags, it->loop, it->blend, 0};
+            u8 hdr[8] = {it->kind, it->erase, it->tip, it->texture, it->flags, it->loop, it->blend, it->kind == IT_TEXT ? TEXT_OUTLINE_REV : 0};
             put(&b, hdr, 8);
             put32(&b, it->color); putf(&b, it->angle); putf(&b, it->aspect);
             put32(&b, (u32)arrlen(it->pts)); if (arrlen(it->pts)) put(&b, it->pts, sizeof(SPt) * arrlen(it->pts));
@@ -383,6 +385,9 @@ Doc *doc_load(const char *path, char *err, int errcap) {
                     if (it.starts[j] < 0 || end > (int)nq || end < it.starts[j] || end - it.starts[j] < 3) r.bad = true;
                 }
                 for (u32 j = 0; j < nq && !r.bad; j++) if (!isfinite(it.poly[j].x) || !isfinite(it.poly[j].y)) r.bad = true;
+                // v10 preview files cached glyphs with the last distinct contour corner
+                // trimmed off. Regenerate those caches in drawing space from their source.
+                if (!r.bad && hdr[7] == 0) text_rebuild(&it, it.text, it.text_font, it.text_size);
             }
             item_bounds(&it);
             arrput(dr.items, it);

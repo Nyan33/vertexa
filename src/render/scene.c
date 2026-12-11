@@ -48,6 +48,7 @@ static u32 stroke_tex(int id, int *w, int *h);
 void frame_begin(Frame *F, Target *main, Pool *pool, u32 any_tex) {
     brush_texture_source(stroke_tex);
     F->nsegs = 0; F->main = main; F->pool = pool; F->w = main->w; F->h = main->h; F->tex = any_tex; F->level = 0; F->rig_rest = false;
+    F->preview_drawing=NULL; F->preview_layer=NULL;
     seg_new(F, SEG_DRAW, 0, true);
 }
 DrawList *frame_dl(Frame *F) { return &F->segs[F->nsegs - 1]->dl; }
@@ -738,10 +739,13 @@ static bool has_erase(Drawing *dr) {
 
 static void render_layer(Frame *F, Doc *d, Layer *l, int frame, Mat m, float alpha, Color tint, int depth, bool scene_layer, const RigMatrix *rig) {
     int ki = doc_key_index_for(l, frame);
-    if (ki < 0 || frame > l->len) return;
-    Key *k = &l->keys[ki];
-    Drawing *dr = k->d >= 0 ? &d->drawings[k->d] : NULL;
-    Key *next = ki + 1 < arrlen(l->keys) ? &l->keys[ki + 1] : NULL;
+    bool preview = depth==0 && F->preview_drawing && F->preview_layer==l && F->preview_frame==frame && !R_export;
+    const bool exposed = ki >= 0 && frame <= l->len;
+    if (!preview && !exposed) return;
+    Key empty = {.f=frame,.d=-1};
+    Key *k = exposed ? &l->keys[ki] : &empty;
+    Drawing *dr = preview ? F->preview_drawing : k->d >= 0 ? &d->drawings[k->d] : NULL;
+    Key *next = exposed && ki + 1 < arrlen(l->keys) ? &l->keys[ki + 1] : NULL;
     Drawing *ndr = next && next->d >= 0 ? &d->drawings[next->d] : NULL;
     float t01 = next ? key_ease(k, (float)(frame - k->f) / (float)(next->f - k->f)) : 0;
     int off = frame - k->f;

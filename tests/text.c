@@ -35,6 +35,13 @@ void app_toast(const char *fmt, ...) { (void)fmt; }
 void app_play(bool on) { app.playing = on; }
 void app_commit(void) { hist_commit(app.doc); }
 void select_item_index_set(int i) { selected = i; }
+void select_clear(void) { selected=-1; }
+void st_invalidate(void) {}
+bool app_modal(void) { return false; }
+V2 st_screen(V2 p) { return p; }
+float ui_slider(UiId id,Rect r,float v,float lo,float hi) {return v;}
+void dl_line(DrawList*d,V2 a,V2 b,float w,Color c) {}
+void dl_tri(DrawList*d,V2 a,V2 b,V2 q,Color c) {}
 const char *st_cannot_edit(void) { return doc_locked(app.doc, doc_active(app.doc)) ? "Locked" : NULL; }
 float st_unit(void) { return 1; }
 V2 st_local(V2 p) { return p; }
@@ -69,34 +76,80 @@ void dl_pop_clip(DrawList *d) { (void)d; }
 
 static void keypress(int k, int mods) {
     ui.in.key_pressed[k] = true; ui.in.mods = mods;
-    text_window();
+    text_stage_input(&(UiResp){0},rect(0,0,1200,800));
     ui.in.key_pressed[k] = false; ui.in.mods = 0;
 }
-static void type(int cp) { ui.in.chars[0] = cp; ui.in.nchars = 1; text_window(); }
+static void type(int cp) { ui.in.chars[0] = cp; ui.in.nchars = 1; text_stage_input(&(UiResp){0},rect(0,0,1200,800)); }
 static Item *first_text(void) { Drawing *dr = st_drawing(false); assert(arrlen(dr->items) == 1); return &dr->items[0]; }
+
+// A closed angular glyph must retain its last real vertex as well as remove
+// the duplicate closure. Revision 0 files stored visibly clipped text.
+static void closed_glyph_and_legacy_load(const char *path) {
+    Doc *d = doc_new();
+    Drawing *dr = doc_drawing_for_edit(d, doc_active(d), 1);
+    Item it = {.kind=IT_TEXT, .m={-1, .2f, .1f, 1, 150, 73}, .color=0xff4b2f6d};
+    assert(text_rebuild(&it, "\xd0\x9d", TEXT_INTER_SEMIBOLD, 72));  // Cyrillic Н
+    assert(arrlen(it.starts) == 1 && arrlen(it.poly) == 12);
+    V2 final_corner = it.poly[11];
+
+    // Save a structurally valid legacy payload with the bad cached contour.
+    arrsetlen(it.poly, 11);
+    arrput(dr->items, it);
+    assert(doc_save(d, path));
+    FILE *f = fopen(path, "r+b");
+    assert(f && fseek(f, 0, SEEK_END) == 0);
+    long n = ftell(f);
+    assert(n > 0 && fseek(f, 0, SEEK_SET) == 0);
+    u8 *bytes = malloc((size_t)n);
+    assert(bytes && fread(bytes, 1, (size_t)n, f) == (size_t)n);
+    const u8 header[] = {IT_TEXT, 0, 0, 0, 0, 0, 0, 1, 0x6d, 0x2f, 0x4b, 0xff};
+    long at = -1;
+    for (long j = 0; j <= n - (long)sizeof(header); j++) if (!memcmp(bytes+j, header, sizeof(header))) {
+        assert(at < 0);
+        at = j;
+    }
+    assert(at >= 0 && fseek(f, at+7, SEEK_SET) == 0 && fputc(0, f) == 0);
+    assert(fclose(f) == 0);
+    free(bytes);
+    doc_free(d);
+    char err[160];
+    d = doc_load(path, err, sizeof(err));
+    assert(d);
+    dr = doc_drawing_at(d, doc_active(d), 1);
+    assert(dr && arrlen(dr->items) == 1 && arrlen(dr->items[0].poly) == 12);
+    assert(dr->items[0].poly[11].x == final_corner.x && dr->items[0].poly[11].y == final_corner.y);
+    assert(strcmp(dr->items[0].text, "\xd0\x9d") == 0);
+    doc_free(d);
+}
 
 int main(int argc, char **argv) {
     const char *path = argc > 1 ? argv[1] : "editable-text-regression.vxa";
     char err[160];
+    closed_glyph_and_legacy_load(path);
     app.doc = doc_new(); app.fill = 0xffc04020; app.alpha = 1;
     ui.w = 1200; ui.h = 800; ui.in.mouse = pointer;
     UiResp click = {.pressed = true};
 
     // Empty and canceled drafts never create drawings or Undo steps.
-    text_tool(&click); assert(text_window_open());
+    text_tool(&click); assert(text_editing());
     type(' ');
-    keypress(SAPP_KEYCODE_ENTER, MOD_CTRL); assert(text_window_open());
-    keypress(SAPP_KEYCODE_ESCAPE, 0); assert(!text_window_open());
+    keypress(SAPP_KEYCODE_ESCAPE, 0); assert(!text_editing());
     assert(!arrlen(st_drawing(false)->items));
     assert(!hist_undo(app.doc));
 
-    text_tool(&click); assert(text_window_open());
+    text_tool(&click); assert(text_editing());
     type('O'); type(0x0416);                // actual Cyrillic keyboard input
     keypress(SAPP_KEYCODE_ENTER, 0);
     snprintf(clipboard, sizeof(clipboard), "\xd0\xaf\r\n" "text");
     keypress(SAPP_KEYCODE_V, MOD_CTRL);     // Windows clipboard CRLF + UTF-8
-    keypress(SAPP_KEYCODE_ENTER, MOD_CTRL);
-    assert(!text_window_open() && selected == 0);
+    const Layer *pl=NULL; int pf=0;
+    Drawing *preview=text_stage_preview(&pl,&pf);
+    assert(pl==doc_active(app.doc) && pf==1 && preview && arrlen(preview->items)==1);
+    assert(!arrlen(st_drawing(false)->items) && !hist_undo(app.doc));
+    ui.in.mouse=v2(1400,12);ui.in.pressed[MB_LEFT]=true;
+    assert(!text_stage_input(&(UiResp){0},rect(0,0,1200,800)));
+    ui.in.pressed[MB_LEFT]=false;
+    assert(!text_editing() && selected == 0);
     Item *it = first_text();
     const char *original = "O\xd0\x96\n\xd0\xaf\ntext";
     assert(it->kind == IT_TEXT && strcmp(it->text, original) == 0);
@@ -109,7 +162,21 @@ int main(int argc, char **argv) {
     // Reopen by clicking the object, edit its UTF-8 safely, Undo and Redo.
     ui.in.mouse = v2((it->bx0 + it->bx1) / 2, (it->by0 + it->by1) / 2);
     text_tool(&click);
-    assert(text_window_open());
+    assert(text_editing());
+    type('X');
+    assert(strcmp(first_text()->text,original)==0);
+    preview=text_stage_preview(&pl,&pf);
+    assert(preview && strchr(preview->items[0].text,'X'));
+    keypress(SAPP_KEYCODE_Z,MOD_CTRL);
+    preview=text_stage_preview(&pl,&pf);
+    assert(!strcmp(preview->items[0].text,original));
+    keypress(SAPP_KEYCODE_Y,MOD_CTRL);
+    preview=text_stage_preview(&pl,&pf);
+    assert(strchr(preview->items[0].text,'X'));
+    keypress(SAPP_KEYCODE_ESCAPE,0);
+    assert(strcmp(first_text()->text,original)==0);
+    text_tool(&click);
+    assert(text_editing());
     keypress(SAPP_KEYCODE_A, MOD_CTRL);
     type(0x042e);
     type(0x0401);
@@ -138,6 +205,6 @@ int main(int argc, char **argv) {
     assert(loaded && arrlen(loaded->bones) == 2 && arrlen(loaded->bones[1].targets) == 1);
     doc_free(loaded);
     doc_free(app.doc); hist_clear(); remove(path);
-    puts("Editable text regressions passed.");
+    puts("Stage text: live draft, click-away, cancel, Cyrillic, clipboard, Undo/Redo, save + IK passed.");
     return 0;
 }

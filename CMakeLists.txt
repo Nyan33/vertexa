@@ -125,9 +125,11 @@ if(VX_INPUT_TESTS)
     target_link_libraries(sut_import_test PRIVATE m)
     add_test(NAME sut_import COMMAND sut_import_test)
 
-    add_executable(rig_test tests/rig.c src/doc/doc.c src/doc/io.c src/doc/rig_demo.c src/doc/bitmap.c)
+    add_executable(rig_test tests/rig.c src/doc/doc.c src/doc/io.c src/doc/rig_demo.c src/doc/bitmap.c
+        src/doc/text.c src/assets.c)
     target_include_directories(rig_test PRIVATE src third_party)
-    target_compile_definitions(rig_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_definitions(rig_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
+        VX_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
     target_link_options(rig_test PRIVATE -static)
     target_link_libraries(rig_test PRIVATE m)
     add_test(NAME character_rig COMMAND rig_test)

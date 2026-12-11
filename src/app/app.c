@@ -585,6 +585,7 @@ bool app_open_path(const char *path) {
 }
 
 bool app_save(bool save_as) {
+    text_finish(true);
     Doc *d = app.doc;
     char path[512];
     if (save_as || !d->path[0]) {
@@ -626,6 +627,7 @@ Color app_color(void) { return app.color_target ? app.stroke : app.fill; }
 void app_set_color(Color c) { c |= 0xff000000u; if (app.color_target) app.stroke = c; else app.fill = c; }
 
 void app_play(bool on) {
+    if (on) text_finish(true);
     Doc *d = app.doc;
     app.playing = on;
     app.play_t = 0;
@@ -1013,18 +1015,21 @@ static void autosave_tick(void) {
 
 /* ── frame ── */
 
-bool app_modal(void) { return app.settings || exporter_is_open() || ASK.open || text_window_open(); }
+bool app_modal(void) { return app.settings || exporter_is_open() || ASK.open; }
 
 void app_frame(void) {
     ui.modal = app_modal();   // the base layer gets no mouse while these are open
     tick_playback();
     autosave_tick();
     layout_tick();
+    if (text_editing() && (act(ACT_SAVE) || act(ACT_SAVE_AS) || act(ACT_CLOSE) ||
+            act(ACT_NEXT_TAB) || act(ACT_PREV_TAB) || act(ACT_EXPORT))) text_finish(true);
     shortcuts();
     Rect full = rect(0, 0, ui.w, ui.h);
     dl_rect(ui.dl, full, C_BG);
     Rect title = cut_top(&full, M_TITLE_H);
     if (app.home) {
+        text_finish(false);
         home_frame(full);
         title_bar(title);
         toast_overlay(full);
@@ -1072,8 +1077,8 @@ void app_frame(void) {
 
     title_bar(title);
     exporter_window();
-    text_window();
     toast_overlay(stage);
     settings_window();
     save_prompt();
+    if(text_editing()) ui.focus=ui_id("stage-text");
 }
