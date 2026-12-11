@@ -12,7 +12,9 @@
 #include "stb/stb_image_write.h"
 #include "stb/stb_rect_pack.h"
 #include <ctype.h>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 typedef struct {
     int x0, y0, w, h;          // trimmed rect inside the render target (w = 0: an empty frame)
@@ -56,8 +58,8 @@ static bool start(int kind, const char *path, int w, int h, int total) {
     snprintf(J.path, sizeof(J.path), "%s", path);
     snprintf(J.name, sizeof(J.name), "%s", d->name);
     for (char *c = J.name; *c; c++) if (strchr(" /\\:*?\"<>|", *c) || (u8)*c < 0x20) *c = '-';   // a valid file name
-    if (!J.pipes_ready) { J.pipes = gfx_make_pipes(8, SG_PIXELFORMAT_RGBA8, SG_PIXELFORMAT_DEPTH_STENCIL); J.pipes_ready = true; }
-    target_make(&J.tgt, J.w, J.h, 8);
+    if (!J.pipes_ready) { J.pipes = gfx_make_pipes(gfx_target_samples(8), SG_PIXELFORMAT_RGBA8, SG_PIXELFORMAT_DEPTH_STENCIL); J.pipes_ready = true; }
+    target_make(&J.tgt, J.w, J.h, gfx_target_samples(8));
     return true;
 }
 

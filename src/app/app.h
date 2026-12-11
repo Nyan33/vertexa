@@ -203,6 +203,7 @@ void app_new(void);
 // views
 bool app_modal(void);                      // current modal state, including between render frames
 bool stage_pen_active(void);               // a native painting contact owns the stage
+void stage_pen_discard(void);              // drop a provisional contact, without a document or history edit
 void stage_init(void);
 void frame_picker_begin(void);
 int frame_picker_lists(DrawList **out, int cap);
@@ -324,3 +325,7 @@ bool plat_open_dialog(char *out, int cap, const char *filter_desc, const char *p
 bool plat_save_dialog(char *out, int cap, const char *filter_desc, const char *ext, const char *default_name);
 bool plat_pick_folder(char *out, int cap, const char *title);
 void plat_set_title(const char *title);
+
+#ifdef __ANDROID__
+void app_android_checkpoint(void);
+#endif

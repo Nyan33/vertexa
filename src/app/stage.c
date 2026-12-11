@@ -26,6 +26,7 @@ static struct {
     Frame F;
     RenderKey last; bool valid; u32 force;
     Builder b; bool drawing; char draw_tool;
+    Drawing erase_preview;    // borrows item data for the duration of a render, owns only the array
     bool panning; V2 pan_m; float pan_ox, pan_oy;
     bool space;
     bool cam_view;            // look through the camera: the stage shows exactly what exports
@@ -40,7 +41,7 @@ static bool pen_input(PenPhase phase, const PenSample *sample);
 
 static int wanted_samples(void) {
     if (app.gpu_low || !sg_query_pixelformat(SG_PIXELFORMAT_RGBA8).msaa) return 1;
-    return CLAMP(app.msaa, 1, 8);
+    return gfx_target_samples(CLAMP(app.msaa, 1, 8));
 }
 void stage_init(void) {
     plat_pen_handler(pen_input);
@@ -73,7 +74,14 @@ static void ensure_targets(int w, int h) {
 void stage_fit(void) {
     Doc *d = app.doc;
     if (S.r.w <= 0) return;
-    S.z = MAX(0.02f, MIN((S.r.w - 96) / d->w, (S.r.h - 72) / d->h));
+#ifdef __ANDROID__
+    // Keep an inset for stage edges, without sacrificing most of a compact
+    // window to gutters designed for the desktop layout.
+    const float gx = 24, gy = 24;
+#else
+    const float gx = 96, gy = 72;
+#endif
+    S.z = MAX(0.02f, MIN((S.r.w - gx) / d->w, (S.r.h - gy) / d->h));
     S.ox = roundf((S.r.w - d->w * S.z) / 2); S.oy = roundf((S.r.h - d->h * S.z) / 2);
     S.fitted = true;
 }
@@ -196,6 +204,14 @@ static void finish_stroke(void) {
 // Native pen input uses the same builder, coordinate transform and commit path as mouse drawing.
 // Decide ownership at DOWN, using its position, never the delayed emulated mouse position.
 bool stage_pen_active(void) { return S.pen_drawing; }
+
+void stage_pen_discard(void) {
+    if (!S.pen_drawing) return;
+    bb_free(&S.b);
+    S.drawing = S.pen_drawing = false;
+    if (ui.active == ui_id("stage")) ui.active = 0;
+    S.force++;
+}
 
 static bool pen_input(PenPhase phase, const PenSample *sample) {
     if (phase == PEN_DOWN) {
@@ -624,17 +640,36 @@ int stage_lists(DrawList **out, int cap) {
     }
 
     S.F.preview_drawing=text_stage_preview(&S.F.preview_layer,&S.F.preview_frame);
+    if (!S.F.preview_drawing && S.drawing && S.b.o.erase && !st_cannot_edit()) {
+        // Preview the result in the current exposure, not over the composite.
+        // An ordinary erase item makes render_layer isolate this layer before
+        // applying destination-out, then blend it over the layers underneath.
+        // This leaves lower artwork, masks/parent groups and the file intact.
+        Layer *layer = doc_active(d);
+        Stroke live;
+        bb_live(&S.b, &live);
+        if (arrlen(live.pts)) {
+            const Drawing *dr = t->frame <= layer->len ? doc_drawing_at(d, layer, t->frame) : NULL;
+            arrsetlen(S.erase_preview.items, 0);
+            if (dr && arrlen(dr->items))
+                memcpy(arraddnptr(S.erase_preview.items, arrlen(dr->items)), dr->items, sizeof(Item) * arrlen(dr->items));
+            arrput(S.erase_preview.items, live);
+            S.F.preview_drawing = &S.erase_preview;
+            S.F.preview_layer = layer;
+            S.F.preview_frame = t->frame;
+        }
+    }
     render_timeline(&S.F, d, t, t->frame, em, 1, 0, 0, false);
+    arrsetlen(S.erase_preview.items, 0);
     S.F.preview_drawing=NULL;
     S.F.preview_layer=NULL;
 
     DrawList *dl = frame_dl(&S.F);
     if (!app.playing && !text_editing()) select_render(dl, em);
-    if (S.drawing) {
+    if (S.drawing && !S.b.o.erase) {
         Stroke live;
         bb_live(&S.b, &live);
-        if (live.erase) brush_draw(dl, &live, em, col_a(C_AC, 0x60), false);
-        else render_stroke(&S.F, &live, em, live.color);
+        render_stroke(&S.F, &live, em, live.color);
         dl = frame_dl(&S.F);   // an image stroke ends in a new segment
     }
     for (int i = 0; i < nprev; i++) {
@@ -696,3 +731,19 @@ void stage_demo(void) {
     d->loop_on = true; d->loop_a = 5; d->loop_b = 20;
     doc_touch(d);
 }
+
+
+#ifdef __ANDROID__
+bool vx_android_stage_point(float x,float y) {
+    return app.doc&&!app.home&&!app_modal()&&!ui.popup&&rect_has(S.r,v2(x,y));
+}
+void vx_android_drop_pen(void) {
+    stage_pen_discard();
+}
+void vx_android_navigate(float x,float y,float dx,float dy,float factor) {
+    if(!app.doc||app.home||app_modal()||ui.popup)return;
+    zoom_at(S.z*factor,x-dx-S.r.x,y-dy-S.r.y);
+    S.ox+=dx;S.oy+=dy;S.fitted=false;
+    S.valid=false;
+}
+#endif

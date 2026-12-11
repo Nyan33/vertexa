@@ -1,3 +1,6 @@
+#ifdef __ANDROID__
+#include "platform/android_input.h"
+#endif
 // Entry point: sokol_app callbacks, input collection and the per-frame render order.
 #include "app/app.h"
 #include "platform/platform.h"
@@ -737,13 +740,19 @@ static void selftest_image(int f) {
 static void init(void) {
     sg_setup(&(sg_desc){.environment = sglue_environment(), .logger.func = slog_func});
     stm_setup();
+#ifdef __ANDROID__
+    M.scale = vx_android_ui_scale();
+#else
     M.scale = sapp_dpi_scale();
+#endif
     font_init(M.scale);
-    gfx_init();
+    gfx_init(sglue_environment());
     plat_init(M.scale, !M.capture);   // fixed size when capturing, so screenshots are comparable
     if (M.pen_log) plat_pen_log_open();
+#ifndef __ANDROID__
     logo_window_icon();
     cursors_init(M.scale);
+#endif
     app_init();
     stage_init();
     if (M.demo) stage_demo();
@@ -759,9 +768,21 @@ static void init(void) {
 }
 
 static void frame(void) {
+#ifdef __ANDROID__
+    vx_android_poll_documents();
+#endif
     double dt = stm_sec(stm_laptime(&M.last));
-    float s = sapp_dpi_scale() * clampf(app.ui_zoom, 0.75f, 2);   // Settings -> interface size
-    if (s != M.scale) { M.scale = s; font_init(s); plat_set_scale(s); cursors_init(s); }
+#ifdef __ANDROID__
+    float s = vx_android_ui_scale();
+#else
+    float s = sapp_dpi_scale() * clampf(app.ui_zoom, 0.75f, 2);
+#endif   // Settings -> interface size
+    if (s != M.scale) {
+        M.scale = s; font_init(s); plat_set_scale(s);
+#ifndef __ANDROID__
+        cursors_init(s);
+#endif
+    }
     int fw = sapp_width(), fh = sapp_height();
 
     if (M.selftest && M.variant == 3) selftest_edit(M.frames);
@@ -945,7 +966,17 @@ static void event(const sapp_event *e) {
     case SAPP_EVENTTYPE_QUIT_REQUESTED:
         if (!app_quit_requested()) sapp_cancel_quit();   // unsaved documents: ask first
         break;
+#ifdef __ANDROID__
+    case SAPP_EVENTTYPE_SUSPENDED:
+        vx_android_cancel_input();
+        if(text_editing()) text_finish(true);
+        app_android_checkpoint();
+        break;
+#endif
     case SAPP_EVENTTYPE_UNFOCUSED:
+#ifdef __ANDROID__
+        vx_android_cancel_input();
+#endif
         trim_cancel();
         rig_cancel();
         memset(in->down, 0, sizeof(in->down));
@@ -955,10 +986,40 @@ static void event(const sapp_event *e) {
     }
 }
 
+#ifdef __ANDROID__
+void vx_android_mouse(int action,float x,float y) {
+    if(action<0){
+        ui.active=0;
+        ui.in.down[MB_LEFT]=ui.in.pressed[MB_LEFT]=ui.in.released[MB_LEFT]=false;
+        ui.left_press_event=ui.left_release_event=false;
+        ui.nmsamples=0;
+        trim_cancel();rig_cancel();
+        return;
+    }
+    // Touch DOWN is the first position event; Android has no mouse-enter before a tap.
+    ui.in.mouse_inside = true;
+    ui.in.mouse = v2(x, y);
+    sapp_event e = {.type=action==0?SAPP_EVENTTYPE_MOUSE_MOVE:action==1?SAPP_EVENTTYPE_MOUSE_DOWN:SAPP_EVENTTYPE_MOUSE_UP,
+                    .mouse_button=SAPP_MOUSEBUTTON_LEFT,.mouse_x=x*M.scale,.mouse_y=y*M.scale};
+    event(&e);
+}
+void vx_android_back(void) {
+    vx_android_cancel_input();
+    if(text_editing()){text_finish(true);return;}
+    if(app_modal()||ui.popup){ui.in.key_pressed[SAPP_KEYCODE_ESCAPE]=true;return;}
+    plat_close();
+}
+void vx_android_undo(void) {
+    if(app.doc&&!app.home&&!app_modal()&&!ui.popup&&!app.playing&&!text_editing())app_undo();
+}
+#endif
+
 static void cleanup(void) {
     sapp_set_mouse_cursor(SAPP_MOUSECURSOR_DEFAULT);
     plat_reset_cursor();
+#ifndef __ANDROID__
     recovery_cleanup();
+#endif
     audio_shutdown();
     font_shutdown();
     gfx_shutdown();
@@ -1042,5 +1103,9 @@ sapp_desc sokol_main(int argc, char *argv[]) {
         .max_dropped_file_path_length = 1024,
         .logger.func = slog_func,
         .win32 = {.console_utf8 = true},
+#ifdef __ANDROID__
+        .gl = {.major_version = 3, .minor_version = 0}, // GLSL ES 300 and GLES 3.0-class hardware
+        .android = {.native_event_cb = vx_android_input},
+#endif
     };
 }

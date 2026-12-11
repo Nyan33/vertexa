@@ -11930,6 +11930,13 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_image(_sg_image_t* img, const sg_
             _sg_gl_cache_store_texture_sampler_binding(0);
             _sg_gl_cache_bind_texture_sampler(0, img->gl.target, img->gl.tex[slot], 0);
             _sg_gl_texstorage(img);
+            #if defined(SOKOL_GLES3)
+                // Bound the available levels explicitly. SwiftShader 4.0.0.1
+                // (Android emulator) may sample all zeroes with its default
+                // MAX_LEVEL=1000, even for immutable non-mipmapped textures
+                // sampled through a GL_LINEAR sampler. Keep every real mip.
+                glTexParameteri(img->gl.target, GL_TEXTURE_MAX_LEVEL, img->cmn.num_mipmaps - 1);
+            #endif
             for (int mip_index = 0; mip_index < img->cmn.num_mipmaps; mip_index++) {
                 const GLvoid* data_ptr = desc->data.mip_levels[mip_index].ptr;
                 const GLsizei data_size = (GLsizei)desc->data.mip_levels[mip_index].size;

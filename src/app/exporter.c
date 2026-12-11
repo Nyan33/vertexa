@@ -75,7 +75,7 @@ int exporter_lists(DrawList **out, int cap) {
 void exporter_render(void) {
     if (!X.drew) return;
     static const float clear[4] = {0, 0, 0, 0};
-    if (!X.pipes_ready) { X.pipes = gfx_make_pipes(8, SG_PIXELFORMAT_RGBA8, SG_PIXELFORMAT_DEPTH_STENCIL); X.pipes_ready = true; }
+    if (!X.pipes_ready) { X.pipes = gfx_make_pipes(gfx_target_samples(8), SG_PIXELFORMAT_RGBA8, SG_PIXELFORMAT_DEPTH_STENCIL); X.pipes_ready = true; }
     frame_passes(&X.F, &X.pipes, clear);
 }
 
@@ -161,7 +161,7 @@ void exporter_window(void) {
     X.view = (Rect){r.x + 16, r.y + 48, side.x - r.x - 32, r.h - 48 - 104};
     Rect v = X.view;
     int tw = (int)roundf(v.w * ui.scale), th = (int)roundf(v.h * ui.scale);
-    if (tw != X.tgt.w || th != X.tgt.h || !X.tgt.v_tex.id) { target_make(&X.tgt, tw, th, 8); pool_free(&X.pool); }
+    if (tw != X.tgt.w || th != X.tgt.h || !X.tgt.v_tex.id) { target_make(&X.tgt, tw, th, gfx_target_samples(8)); pool_free(&X.pool); }
     if (!X.fitted) {   // the whole character fits, with room around it
         float bw = MAX(1, X.box[2] - X.box[0]), bh = MAX(1, X.box[3] - X.box[1]);
         X.zoom = clampf(MIN(v.w * 0.7f / bw, v.h * 0.72f / bh), 0.05f, 8);

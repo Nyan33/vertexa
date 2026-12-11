@@ -5,7 +5,19 @@
 #include "audio/audio.h"
 #include "sokol/sokol_audio.h"
 #include "sokol/sokol_log.h"
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <pthread.h>
+// The existing audio callback must remain non-blocking.
+typedef pthread_rwlock_t SRWLOCK;
+#define SRWLOCK_INIT PTHREAD_RWLOCK_INITIALIZER
+#define TryAcquireSRWLockExclusive(lock) (pthread_rwlock_trywrlock(lock) == 0)
+#define AcquireSRWLockExclusive(lock) pthread_rwlock_wrlock(lock)
+#define AcquireSRWLockShared(lock) pthread_rwlock_rdlock(lock)
+#define ReleaseSRWLockExclusive(lock) pthread_rwlock_unlock(lock)
+#define ReleaseSRWLockShared(lock) pthread_rwlock_unlock(lock)
+#endif
 
 int audio_decode(const unsigned char *data, unsigned size, float **out, int *rate);
 

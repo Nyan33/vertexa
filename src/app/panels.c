@@ -1,5 +1,8 @@
 // Tool options bar, color panel and the right panel (Brushes / Library / Properties).
 #include "app/app.h"
+#ifdef __ANDROID__
+#include "app/android_workspace.h"
+#endif
 #include "sokol/sokol_app.h"
 #include "render/scene.h"
 
@@ -186,6 +189,58 @@ void color_panel(Rect r) {
     sync_hsv();
     dl_rect(ui.dl, rect(r.x, r.y + r.h - 1, r.w, 1), C_LINE);
     Rect in = rect_inset(r, 16, 16);
+#ifdef __ANDROID__
+    // Touch-sized swatches and opacity instead of requiring a hardware keyboard.
+    // Use the same wheel, HSV/app color state, palette and grouped recoloring.
+    const char *target[] = {"Fill", "Stroke"};
+    Rect target_bar = cut_top(&in, 40);
+    Rect sample = cut_right(&target_bar, 94);
+    app.color_target = ui_segmented(ui_id("touch-target"), target_bar, target, 2, app.color_target);
+    sync_hsv();
+    char color[12]; snprintf(color, sizeof(color), "#%06X", col_rgb(app_color()));
+    dl_circle(ui.dl, v2(sample.x + 19, sample.y + 20), 11, app_color());
+    dl_circle_border(ui.dl, v2(sample.x + 19, sample.y + 20), 11, 1, C_TX2);
+    font_draw_in(ui.dl, F_MONO_MED, sample, ALIGN_RIGHT, color, C_TX);
+    float pitch = MIN(38, in.w / 8);
+    int cols = (int)(in.w / pitch);
+    int rows = CLAMP((int)((in.h - 130) / pitch), 1, 3);
+    int total = app.nswatches + 1;
+    rows = MIN(rows, (total + cols - 1) / cols);
+    int slots = cols * rows;
+    bool pages = total > slots;
+    if (pages) slots--;
+    static int page;
+    if (page * slots >= total) page = 0;
+    Rect palette = cut_bottom(&in, rows * pitch);
+    Rect opacity = cut_bottom(&in, 38);
+    float ro = MIN(110, (in.h - 12) / 2);
+    V2 center = {in.x + in.w / 2, in.y + in.h / 2};
+    if (ui_color_wheel(ui_id("wheel"), center, ro, ro * .79f, &app.hue, &app.sat, &app.val)) {
+        set_from_hsv(); recolor();
+    }
+    font_draw_in(ui.dl, F_UI, cut_left(&opacity, 62), ALIGN_LEFT, "Opacity", C_TX2);
+    Rect amount = cut_right(&opacity, 54);
+    float a = ui_slider(ui_id("touch-alpha"), opacity, app.alpha, 0, 1);
+    if (a != app.alpha) { app.alpha = a; recolor(); }
+    char percent[12]; snprintf(percent, sizeof(percent), "%.0f%%", app.alpha * 100);
+    font_draw_in(ui.dl, F_MONO_MED, amount, ALIGN_RIGHT, percent, C_TX2);
+    float start = palette.x + (palette.w - cols * pitch) * .5f;
+    for (int n = 0; n < cols * rows; n++) {
+        Rect b = {start + n % cols * pitch, palette.y + n / cols * pitch, pitch, pitch};
+        int i = page * slots + n;
+        if (n == slots) {
+            if (ui_text_button(ui_id("touch-next-colors"), b, "→", false)) page = (page + 1) % ((total + slots - 1) / slots);
+        } else if (i < app.nswatches) {
+            V2 c = {b.x + pitch / 2, b.y + pitch / 2};
+            if (app.swatches[i] == app_color()) dl_circle_border(ui.dl, c, 15, 1.5f, C_TX);
+            dl_circle(ui.dl, c, 12, app.swatches[i]);
+            dl_circle_border(ui.dl, c, 12, 1, hexa(0xffffff, 0x30));
+            if (ui_interact(ui_idi("swatch", i), b).clicked) { app_set_color(app.swatches[i]); recolor(); }
+        } else if (i == app.nswatches && i < COUNT(app.swatches) && android_button(ui_id("swatch-add"), b, IC_PLUS, false)) {
+            app.swatches[app.nswatches++] = app_color();
+        }
+    }
+#else
     V2 c = {roundf(in.x + in.w / 2), in.y + 4 + 102};
     if (ui_color_wheel(ui_id("wheel"), c, 102, 85, &app.hue, &app.sat, &app.val)) { set_from_hsv(); recolor(); }
 
@@ -244,6 +299,7 @@ void color_panel(Rect r) {
         }
         sx += 27;
     }
+#endif
 }
 
 /* ── brushes ── */
@@ -962,7 +1018,11 @@ static void library_tab(Rect r) {
     if (!n) {
         Rect c = {r.x, r.y + 40, r.w, 60};
         font_draw_in(ui.dl, F_UI_MED, rect(c.x, c.y, c.w, 20), ALIGN_CENTER, "The library is empty", C_TX2);
+#ifdef __ANDROID__
+        font_draw_in(ui.dl, F_UI, rect(c.x, c.y + 22, c.w, 20), ALIGN_CENTER, "Project symbols and images appear here.", C_TX3);
+#else
         font_draw_in(ui.dl, F_UI, rect(c.x, c.y + 22, c.w, 20), ALIGN_CENTER, "F8 makes a symbol, Ctrl+R imports an image", C_TX3);
+#endif
         return;
     }
     char head[64];
@@ -972,11 +1032,13 @@ static void library_tab(Rect r) {
     else if (nb) snprintf(head, sizeof(head), "%d image%s", nb, nb == 1 ? "" : "s");
     else snprintf(head, sizeof(head), "%d symbol%s", ns, ns == 1 ? "" : "s");
     font_draw_in(ui.dl, F_SMALL, rect(r.x + 16, r.y + 6, r.w - 140, 22), ALIGN_LEFT, head, C_TX3);
+#ifndef __ANDROID__
     Rect xb = {r.x + r.w - 8 - 112, r.y + 4, 112, 26};
     if (ns) {
         if (ui_text_button(ui_id("lib-export"), xb, "Export\xE2\x80\xA6", false)) { int ids[64], k = library_selection(ids, 64); exporter_open(ids, k); }
         ui_tooltip(ui_id("lib-export"), xb, library_selection((int[1]){0}, 1) ? "Export the picked symbols as animations" : "Export every symbol as an animation");
     }
+#endif
     Rect list = {r.x, r.y + 36, r.w, r.h - 36};
     float content = n * 36.0f + 8;
     if (rect_has(list, ui.in.mouse) && ui_mouse_free() && ui.in.wheel_y) lib_scroll -= ui.in.wheel_y * 36;
@@ -1071,6 +1133,9 @@ static void library_tab(Rect r) {
     }
 }
 
+#ifdef __ANDROID__
+static Rect touch_library_bounds;
+#endif
 static void library_drag(void) {
     if (!lib_drag) return;
     if (ui.in.down[0]) {
@@ -1088,6 +1153,9 @@ static void library_drag(void) {
         ui_overlay(false);
         ui_cursor(SAPP_MOUSECURSOR_POINTING_HAND);
     } else {
+#ifdef __ANDROID__
+        if (!rect_has(touch_library_bounds, ui.in.mouse))
+#endif
         if (rect_has(stage_rect(), ui.in.mouse)) { if (lib_drag > 0) library_place(lib_drag, ui.in.mouse); else bitmap_place(-lib_drag, ui.in.mouse); }
         lib_drag = 0;
     }
@@ -1707,3 +1775,79 @@ void right_panel(Rect r) {
     dl_pop_clip(ui.dl);
     library_drag();
 }
+
+#ifdef __ANDROID__
+// Reflow the common tool controls into rows and keep the original brush
+// editor, symbol/bitmap library, properties and rig controls underneath.
+static void touch_slider(Rect *area, const char *label, float *value, float min, float max) {
+    Rect row = rect_inset(cut_top(area, 40), 16, 0);
+    font_draw_in(ui.dl, F_UI, cut_left(&row, 82), ALIGN_LEFT, label, C_TX2);
+    Rect amount = cut_right(&row, 50);
+    *value = roundf(max > 100 ? slider_sq(ui_id(label), row, *value, min, max)
+                             : ui_slider(ui_id(label), row, *value, min, max));
+    char text[16]; snprintf(text, sizeof(text), "%.0f", *value);
+    font_draw_in(ui.dl, F_MONO_MED, amount, ALIGN_RIGHT, text, C_TX);
+}
+
+void android_panel(Rect r, TouchSheet sheet) {
+    if (sheet == SHEET_OPTIONS) {
+        if (app.tool == 'B') {
+            touch_slider(&r, "Size", &app.brush_size, 1, 400);
+            touch_slider(&r, "Smoothing", &app.brush_smooth, 0, 100);
+            Rect controls = rect_inset(cut_top(&r, 44), 12, 3);
+            float third = controls.w / 3;
+            if (ui_chip("Pressure", rect_inset(cut_left(&controls, third), 2, 0), app.brush_pressure))
+                app.brush_pressure = !app.brush_pressure;
+            if (ui_chip("Tilt", rect_inset(cut_left(&controls, third), 2, 0), app.brush_tilt))
+                app.brush_tilt = !app.brush_tilt;
+            if (ui_chip("Behind", rect_inset(controls, 2, 0), app.brush_mode == 2))
+                app.brush_mode = app.brush_mode == 2 ? 0 : 2;
+        } else if (app.tool == 'E') touch_slider(&r, "Size", &app.eraser_size, 2, 200);
+        else if (app.tool == 'Y') {
+            touch_slider(&r, "Size", &app.pencil_size, 1, 20);
+            const char *modes[] = {"Smooth", "Straighten", "Ink"};
+            app.pencil_mode = ui_segmented(ui_id("pencil-mode"), rect_inset(cut_top(&r, 44), 12, 2), modes, 3, app.pencil_mode);
+        } else if (app.tool == 'M') {
+            const char *modes[] = {"Setup", "Add", "Pose", "IK Pose", "Warp"};
+            app.rig_mode = ui_segmented(ui_id("rig-mode"), rect_inset(cut_top(&r, 44), 12, 2), modes, 5, app.rig_mode);
+        } else if (app.tool == 'K') {
+            const char *gaps[] = {"Open", "Small", "Medium", "Large"};
+            app.bucket_gap = ui_segmented(ui_id("bucket-gap"), rect_inset(cut_top(&r, 44), 12, 2), gaps, 4, app.bucket_gap);
+        } else if (app.tool == 'C') {
+            const char *modes[] = {"Multiple", "First", "Strokes"};
+            app.trim_mode = ui_segmented(ui_id("trim-mode"), rect_inset(cut_top(&r, 44), 12, 2), modes, 3, app.trim_mode);
+        } else if (strchr("NRO", app.tool)) {
+            touch_slider(&r, "Width", &app.shape_width, 1, 40);
+            if (app.tool != 'N') {
+                Rect opts = rect_inset(cut_top(&r, 44), 12, 2);
+                if (ui_chip("Fill", rect_inset(cut_left(&opts, opts.w / 2), 2, 0), app.shape_fill)) app.shape_fill = !app.shape_fill;
+                if (ui_chip("Outline", rect_inset(opts, 2, 0), app.shape_line)) app.shape_line = !app.shape_line;
+            }
+        }
+    }
+    // Page controls feed the editor's scrolling code. No synthetic touch
+    // events are delivered to sliders or to the stage behind this sheet.
+    Rect nav = cut_bottom(&r, 40);
+    float before = ui.in.wheel_y;
+    V2 mouse = ui.in.mouse;
+    int direction = 0;
+    if (ui_text_button(ui_id("touch-pages-up"), cut_left(&nav, nav.w / 2), "↑", false)) direction = 1;
+    if (ui_text_button(ui_id("touch-pages-down"), nav, "↓", false)) direction = -1;
+    if (direction) {
+        ui.in.wheel_y = direction * MAX(1, floorf(r.h / 40) - 1);
+        ui.in.mouse = v2(r.x + 1, r.y + r.h / 2);
+    }
+    dl_push_clip(ui.dl, r);
+    if (sheet == SHEET_LIBRARY) library_tab(r);
+    else if (sheet == SHEET_BRUSHES) brushes_tab(r);
+    else if (app.tool == 'M' && !app.doc->nedit) rig_panel(r);
+    else props_tab(r);
+    dl_pop_clip(ui.dl);
+    ui.in.mouse = mouse;
+    ui.in.wheel_y = before;
+    if (sheet == SHEET_LIBRARY) {
+        touch_library_bounds = rect(r.x, r.y - 44, r.w, r.h + 84);
+        library_drag();
+    }
+}
+#endif

@@ -1,6 +1,9 @@
 // Timeline: layer list + frame grid drawn on the pixel grid
 // (a cell = 1 px boundary + odd interior, so keys, numbers and the playhead sit on a true center pixel).
 #include "app/app.h"
+#ifdef __ANDROID__
+#include "app/android_workspace.h"
+#endif
 #include "sokol/sokol_app.h"
 #include "audio/audio.h"
 
@@ -401,7 +404,13 @@ static void names(Rect r, int *rows, int nrows) {
         } else {
             icon_draw(ui.dl, TYPE_ICON[l->type], v2(x + 7, y + 12), ICON_S, false, hidden ? C_TX3 : active ? C_TX2 : C_TX3);
             x += 20;
+#ifdef __ANDROID__
+            dl_push_clip(ui.dl, rect(x, y, MAX(0, ey.x - x - 3), M_ROW_H));
+#endif
             font_draw_in(ui.dl, active ? F_UI_MED : F_UI, rect(x, y, r.w - (x - r.x) - 60, M_ROW_H - 1), ALIGN_LEFT, l->name, hidden ? C_TX3 : active ? C_TX : C_TX2);
+#ifdef __ANDROID__
+            dl_pop_clip(ui.dl);
+#endif
         }
         // toggles: visible / locked (shown on hover, or when not default)
         bool show = re.hover || on_ctl || active;
@@ -801,6 +810,47 @@ static void grid(Rect fr, int *rows, int nrows) {
     frame_menu();
 }
 
+#ifdef __ANDROID__
+static bool expanded;
+float android_timeline_height(void) {
+    // In a short landscape window keep playback accessible without crowding the
+    // stage. The layers button restores the real ruler and frame grid.
+    if (!expanded && ui.h < 450) return 45;
+    float h = expanded ? ui.h * .46f : MIN(ui.w, ui.h) >= 600 ? 198 : 138;
+    return clampf(h, 114, ui.h - 154);
+}
+static void touch_transport(Rect r) {
+    float pitch = MIN(46, r.w / 7);
+    if (android_button(ui_id("touch-layers"), cut_left(&r, pitch), IC_STACK, expanded)) expanded = !expanded;
+    if (android_button(ui_id("new-layer"), cut_left(&r, pitch), IC_PLUS, false)) {
+        app_play(false);
+        app_commit();
+        Layer *l = doc_add_layer(app.doc, LT_VECTOR, NULL);
+        doc_tl(app.doc)->active = l->id;
+        lsel_only(l->id);
+        clear_frames();
+        T.sy = 0;
+        if (ui.h < 450) expanded = true;
+    }
+    if (android_button(ui_id("touch-onion"), cut_right(&r, pitch), IC_ONION, app.doc->onion_on))
+        app.doc->onion_on = !app.doc->onion_on;
+    Rect add = cut_right(&r, pitch);
+    if (android_button(ui_id("touch-frame"), add, IC_FILM, false)) {
+        app_play(false);
+        ui_open_popup(ui_id("frame-menu"), add);
+    }
+    float fill = (r.w - 3 * pitch) * .5f;
+    if (fill > 62) {
+        char label[32]; snprintf(label, sizeof(label), "%d / %d", doc_tl(app.doc)->frame, doc_tl(app.doc)->len);
+        font_draw_in(ui.dl, F_MONO_MED, rect(r.x, r.y, fill, r.h), ALIGN_CENTER, label, C_TX2);
+    }
+    cut_left(&r, fill);
+    if (android_button(ui_idi("transport", 1), cut_left(&r, pitch), IC_STEP_BACK, false)) { clear_frames(); app_step(-1); }
+    if (android_button(ui_idi("transport", 2), cut_left(&r, pitch), app.playing ? IC_PAUSE : IC_PLAY, app.playing)) app_play(!app.playing);
+    if (android_button(ui_idi("transport", 3), cut_left(&r, pitch), IC_STEP_FWD, false)) { clear_frames(); app_step(1); }
+}
+#endif
+
 void timeline_ui(Rect r) {
     Doc *d = app.doc;
     for (ptrdiff_t i = arrlen(T.lsel) - 1; i >= 0; i--) if (!doc_layer(d, T.lsel[i])) arrdel(T.lsel, i);
@@ -809,10 +859,29 @@ void timeline_ui(Rect r) {
     R(r, C_S1);
     R(rect(r.x, r.y, r.w, 1), C_LINE);
     r.y += 1; r.h -= 1;
+#ifdef __ANDROID__
+    touch_transport(cut_top(&r, 44));
+    if (r.h < M_RULER_H + M_ROW_H) { frame_menu(); return; }
+    T.cw = 26;
+#else
     toolbar(cut_top(&r, M_TLBAR_H));
+#endif
     int rows[512];
     int nrows = doc_rows(d, rows, 512);
+#ifdef __ANDROID__
+    Rect nm = cut_left(&r, clampf(r.w * .38f, 138, M_NAMES_W));
+    Rect label = {nm.x + 8, nm.y, nm.w - 16, M_RULER_H};
+    char n[32]; snprintf(n, sizeof(n), "%d %s", nrows, nrows == 1 ? "layer" : "layers");
+    int visible = MAX(1, (int)((nm.h - M_RULER_H - 8) / M_ROW_H));
+    if (nrows > visible) {
+        if (ui_text_button(ui_id("layer-next"), cut_right(&label, 32), "↓", false)) T.sy += visible * M_ROW_H;
+        if (ui_text_button(ui_id("layer-prev"), cut_right(&label, 32), "↑", false)) T.sy -= visible * M_ROW_H;
+    }
+    T.sy = clampf(T.sy, 0, MAX(0, nrows * M_ROW_H - nm.h + M_RULER_H + 8));
+    font_draw_in(ui.dl, F_SMALL, label, ALIGN_LEFT, n, C_TX2);
+#else
     Rect nm = cut_left(&r, M_NAMES_W);
+#endif
     names(nm, rows, nrows);
     grid(r, rows, nrows);
 }

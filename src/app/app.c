@@ -1,3 +1,7 @@
+#ifdef __ANDROID__
+#include "platform/android_input.h"
+#include "app/android_workspace.h"
+#endif
 // Main window: layout, title bar with menus, tools, global shortcuts, playback, toasts, help.
 #include "app/app.h"
 #include "platform/platform.h"
@@ -431,6 +435,9 @@ void app_new(void) {
 
 // closing: a tab with unsaved changes asks first (so does quitting, for each of them)
 static struct { bool open, quitting; int tab; } ASK;
+#ifdef __ANDROID__
+static bool close_after_thumbnail;
+#endif
 
 void app_close_tab(int i) {
     if (i < 0 || i >= arrlen(app.tabs)) return;
@@ -454,7 +461,13 @@ bool app_quit_requested(void) {
 
 static void ask_next(void) {   // after an answer while quitting: the next unsaved tab, or quit
     ASK.open = false;
-    if (ASK.quitting && app_quit_requested()) sapp_quit();
+    if (ASK.quitting) {
+#ifdef __ANDROID__
+        plat_close();
+#else
+        if(app_quit_requested()) sapp_quit();
+#endif
+    }
 }
 
 static void save_prompt(void) {
@@ -463,9 +476,24 @@ static void save_prompt(void) {
     ui_overlay(true);
     dl_rect(ui.dl, rect(0, 0, ui.w, ui.h), hexa(0x000000, 0x80));
     Rect w = {roundf((ui.w - 440) / 2), roundf((ui.h - 168) / 2), 440, 168};
+#ifdef __ANDROID__
+    w.w = MIN(440, ui.w - 24);
+    w.x = (ui.w - w.w) * .5f;
+#endif
     dl_shadow(ui.dl, rect(w.x, w.y + 10, w.w, w.h), 12, 28, hexa(0x000000, 0xa0));
     dl_rrect(ui.dl, w, 12, C_S1);
     dl_rrect_border(ui.dl, w, 12, 1, C_LINE2);
+#ifdef __ANDROID__
+    Rect body = rect_inset(w, 16, 0);
+    font_draw_in(ui.dl, F_H2, rect(body.x, body.y + 16, body.w, 32), ALIGN_LEFT, "Save changes?", C_TX);
+    dl_push_clip(ui.dl, body);
+    font_draw_in(ui.dl, F_UI, rect(body.x, body.y + 52, body.w, 24), ALIGN_LEFT, tab_doc(ASK.tab)->name, C_TX2);
+    dl_pop_clip(ui.dl);
+    float bw = (w.w - 32) / 3;
+    Rect bdrop = {w.x + 8, w.y + w.h - 60, bw, 44};
+    Rect bcancel = {bdrop.x + bw + 8, bdrop.y, bw, 44};
+    Rect bsave = {bcancel.x + bw + 8, bdrop.y, bw, 44};
+#else
     char t[160];
     snprintf(t, sizeof(t), "Save changes to \"%s\"?", tab_doc(ASK.tab)->name);
     font_draw_in(ui.dl, F_H2, rect(w.x + 24, w.y + 20, w.w - 48, 28), ALIGN_LEFT, t, C_TX);
@@ -474,6 +502,7 @@ static void save_prompt(void) {
     Rect bsave = {w.x + w.w - 24 - 96, w.y + w.h - 24 - 34, 96, 34};
     Rect bcancel = {bsave.x - 8 - 88, bsave.y, 88, 34};
     Rect bdrop = {w.x + 24, bsave.y, 112, 34};
+#endif
     UiResp rs = ui_interact(ui_id("ask-save"), bsave);
     dl_rrect(ui.dl, bsave, 8, rs.hover ? col_mix(C_AC, hex(0xffffff), 0.12f) : C_AC);
     font_draw_in(ui.dl, F_UI_MED, bsave, ALIGN_CENTER, "Save", hex(0xffffff));
@@ -487,6 +516,12 @@ static void save_prompt(void) {
         app_switch_tab(ASK.tab);
         if (!app_save(false)) return;   // the save dialog was cancelled: keep asking
         if (ASK.quitting) { ask_next(); return; }
+#ifdef __ANDROID__
+        // recent_add schedules this document's first-frame thumbnail later
+        // in the same frame. Keep the saved document (not Home's scratch tab)
+        // current until that pass completes. ASK stays modal in the meantime.
+        if (export_busy()) { close_after_thumbnail = true; return; }
+#endif
         ASK.open = false;
         close_now(ASK.tab);
         return;
@@ -681,6 +716,9 @@ static void menu_contents(int m) {
         if (ui_menu_item("Open\xE2\x80\xA6", act_keys(ACT_OPEN), true, false)) open_dialog();
         if (ui_menu_item("Save", act_keys(ACT_SAVE), app.tab >= 0, false)) app_save(false);
         if (ui_menu_item("Save As\xE2\x80\xA6", act_keys(ACT_SAVE_AS), app.tab >= 0, false)) app_save(true);
+#ifdef __ANDROID__
+        if (ui_menu_item("Export a VXA copy…", NULL, app.tab >= 0, false)) vx_android_export_copy();
+#endif
         if (ui_menu_item("Close", act_keys(ACT_CLOSE), app.tab >= 0, false)) app_close_tab(app.tab);
         ui_menu_sep();
         if (ui_menu_item("Import FLA / XFL\xE2\x80\xA6", NULL, true, false)) import_dialog(0);
@@ -984,7 +1022,11 @@ static bool recovery_path(Doc *d, char *out, int cap) {
     char name[64];
     snprintf(name, sizeof(name), "%s", d->name[0] ? d->name : "Untitled");
     for (char *c = name; *c; c++) if (strchr("\\/:*?\"<>|", *c) || (u8)*c < 0x20) *c = '-';
+    #ifdef __ANDROID__
+    snprintf(out, (size_t)cap, "%s/%s.vxa", dir, name);
+#else
     snprintf(out, (size_t)cap, "%s\\%s.vxa", dir, name);
+#endif
     return true;
 }
 
@@ -1016,11 +1058,35 @@ static void autosave_tick(void) {
     if (app.tab >= 0) app.saved_version = app.tabs[app.tab]->saved_version;
 }
 
+#ifdef __ANDROID__
+void app_android_checkpoint(void) {
+    if(!app.recovery_min)return;
+    tab_store();
+    for(int i=0;i<arrlen(app.tabs);i++){
+        DocTab *t=app.tabs[i];char path[1100];
+        if(t->doc->version!=t->saved_version && recovery_path(t->doc,path,sizeof(path)))doc_save(t->doc,path);
+    }
+}
+#endif
+
 /* ── frame ── */
 
-bool app_modal(void) { return app.settings || exporter_is_open() || ASK.open; }
+bool app_modal(void) {
+#ifdef __ANDROID__
+    if (android_sheet_open()) return true; // also prevent pen starts between frames
+#endif
+    return app.settings || exporter_is_open() || ASK.open;
+}
 
 void app_frame(void) {
+#ifdef __ANDROID__
+    android_open_recent();
+    if (close_after_thumbnail) {
+        close_after_thumbnail = false;
+        ASK.open = false;
+        app_close_tab(ASK.tab);
+    }
+#endif
     ui.modal = app_modal();   // the base layer gets no mouse while these are open
     tick_playback();
     autosave_tick();
@@ -1030,6 +1096,15 @@ void app_frame(void) {
     shortcuts();
     Rect full = rect(0, 0, ui.w, ui.h);
     dl_rect(ui.dl, full, C_BG);
+#ifdef __ANDROID__
+    if (app.home) {
+        text_finish(false);
+        home_frame(full);
+    } else android_workspace(full);
+    toast_overlay(full);
+    save_prompt();
+    return;
+#endif
     Rect title = cut_top(&full, M_TITLE_H);
     if (app.home) {
         text_finish(false);

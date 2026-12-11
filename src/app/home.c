@@ -2,6 +2,9 @@
 // their first frame) and a new one in a size that fits FNF or video. Recent files are listed in
 // %APPDATA%/Vertexa/recent.txt (time<TAB>path), their pictures are %APPDATA%/Vertexa/thumbs/<hash>.png.
 #include "app/app.h"
+#ifdef __ANDROID__
+#include "app/android_workspace.h"
+#endif
 #include "gfx/logo.h"
 #include "platform/platform.h"
 #include "stb/stb_image.h"
@@ -18,6 +21,10 @@ static struct {
     char cw[8], ch[8], cfps[8];
     float scroll;
     int menu;   // recent item with its menu open
+#ifdef __ANDROID__
+    int page;
+    char pending_open[512];
+#endif
 } H = {.cw = "1280", .ch = "720", .cfps = "24"};
 
 static const struct { const char *name; int w, h, fps; } PRESETS[] = {
@@ -30,7 +37,11 @@ static u64 hash_path(const char *s) { u64 h = 1469598103934665603ull; for (; *s;
 static bool thumb_path(const char *doc, char *out, int cap) {
     char dir[1024];
     if (!plat_config_path("thumbs", dir, sizeof(dir)) || !plat_mkdirs(dir)) return false;
+#ifdef __ANDROID__
+    snprintf(out, (size_t)cap, "%s/%016llx.png", dir, (unsigned long long)hash_path(doc));
+#else
     snprintf(out, (size_t)cap, "%s\\%016llx.png", dir, (unsigned long long)hash_path(doc));
+#endif
     return true;
 }
 
@@ -75,6 +86,9 @@ static void load_list(void) {
 }
 
 void recent_add(const char *path) {
+#ifdef __ANDROID__
+    H.page = 0;
+#endif
     if (!H.loaded) { load_list(); H.loaded = true; }
     for (ptrdiff_t i = arrlen(H.items) - 1; i >= 0; i--) if (!_stricmp(H.items[i].path, path)) { free_thumb(&H.items[i]); arrdel(H.items, i); }
     Recent r = {0};
@@ -153,9 +167,124 @@ static void new_document(void) {
     app_set_doc(d);
 }
 
+#ifdef __ANDROID__
+// Opening moves a card to the front of Recent and replaces its thumbnail.
+// Wait until the frame drawing its old texture has been submitted to the GPU.
+void android_open_recent(void) {
+    if (!H.pending_open[0]) return;
+    if (app.home) app_open_path(H.pending_open);
+    H.pending_open[0] = 0;
+}
+
+// No hardware keyboard required: custom dimensions can be entered on the
+// small number pad, including when Android is running in split screen.
+static void size_pad(void) {
+    UiId pad = ui_id("size-pad");
+    float w = MIN(316, ui.w - 20);
+    Rect panel = {(ui.w - w) / 2, (ui.h - 254) / 2, w, 254};
+    if (!ui_popup_begin(pad, panel)) return;
+    static int field;
+    static bool replace = true;
+    char *value[] = {H.cw, H.ch, H.cfps};
+    const char *names[] = {"W", "H", "fps"};
+    float cell = (w - 10) / 3;
+    Rect row = ui_menu_row(44);
+    for (int i = 0; i < 3; i++) {
+        char label[24]; snprintf(label, sizeof(label), "%s  %s", names[i], value[i]);
+        if (ui_text_button(ui_idi("size-field", i), rect(row.x + i * cell, row.y, cell, 42), label, field == i)) {
+            field = i; replace = true;
+        }
+    }
+    const char *digits[] = {"1","2","3","4","5","6","7","8","9","Clear","0","Done"};
+    for (int i = 0; i < 12; i++) {
+        if (i % 3 == 0) row = ui_menu_row(50);
+        if (!ui_text_button(ui_idi("size-digit", i), rect(row.x + i % 3 * cell, row.y, cell, 48), digits[i], i == 11)) continue;
+        char *v = value[field];
+        if (i == 11) {
+            for (int j = 0; j < 3; j++) {
+                int n = atoi(value[j]);
+                snprintf(value[j], 8, "%d", j == 2 ? CLAMP(n, 1, 120) : CLAMP(n, 16, 8192));
+            }
+            ui_close_popup(); field = 0; replace = true;
+        } else if (i == 9) { strcpy(v, "0"); replace = true; }
+        else {
+            int n = replace ? 0 : atoi(v);
+            if (n < 1000) snprintf(v, 8, "%d", n * 10 + digits[i][0] - '0');
+            replace = false;
+        }
+    }
+    ui_popup_end();
+}
+
+// Retain the same preset data, document factory, Open dialog and recent-file
+// cards. Stack them on narrow phones; side by side on tablets and landscape.
+static Rect mobile_start(Rect r) {
+    bool split = r.w >= 570;
+    float pad = clampf(MIN(r.w, r.h) * .06f, 14, 44);
+    float lw = split ? clampf(r.w * .4f, 256, 336) : r.w - 2 * pad;
+    float lx = r.x + pad, y = r.y + pad;
+    bool short_window = r.h < 455;
+    if (!short_window || split) {
+        float h = short_window ? 40 : 52;
+        // Share the original launcher artwork with the splash instead of
+        // rasterizing a second Bézier mark on the Android UI thread.
+        dl_image(ui.dl, rect(lx, y, h, h), logo_view(256), hex(0xffffff), 0, 0, 1, 1);
+        font_draw_in(ui.dl, F_DISPLAY, rect(lx + h + 14, y, lw - h - 14, h), ALIGN_LEFT, "Vertexa", C_TX);
+        y += h + (short_window ? 16 : 28);
+    }
+    float bw = (lw - 8) * .5f;
+    const char *create = font_width(F_UI_MED, "New animation") <= bw - 52 ? "New animation" : "New";
+    if (big_button(ui_id("home-new"), rect(lx, y, bw, 48), create, IC_PLUS, true)) new_document();
+    if (big_button(ui_id("home-open"), rect(lx + bw + 8, y, bw, 48), "Open…", IC_OPEN, false)) {
+        char path[512];
+        if (plat_open_dialog(path, sizeof(path), "Vertexa document", "*.vxa")) app_open_path(path);
+    }
+    y += 56;
+    Rect preset = {lx, y, lw, 44};
+    char caption[80];
+    if (PRESETS[H.preset].w)
+        snprintf(caption, sizeof(caption), "%s   %d × %d, %d fps", PRESETS[H.preset].name, PRESETS[H.preset].w, PRESETS[H.preset].h, PRESETS[H.preset].fps);
+    else snprintf(caption, sizeof(caption), "Custom   %s × %s, %s fps", H.cw, H.ch, H.cfps);
+    if (font_width(F_UI_MED, caption) > lw - 72) {
+        if (PRESETS[H.preset].w)
+            snprintf(caption, sizeof(caption), "%d × %d, %d fps", PRESETS[H.preset].w, PRESETS[H.preset].h, PRESETS[H.preset].fps);
+        else snprintf(caption, sizeof(caption), "%s × %s, %s fps", H.cw, H.ch, H.cfps);
+    }
+    UiId sizes = ui_id("home-sizes");
+    if (big_button(sizes, preset, caption, IC_SLIDERS, false)) ui_open_popup(sizes, preset);
+    icon_draw(ui.dl, IC_CARET_DOWN, v2(lx + lw - 17, y + 22), ICON_S, false, C_TX2);
+    if (ui_popup_begin(sizes, rect(lx, y + 48, lw, 210))) {
+        ui_menu_header("New animation size");
+        for (int i = 0; i < COUNT(PRESETS); i++) {
+            Rect row = ui_menu_row(44);
+            if (ui_text_button(ui_idi("home-preset", i), row, PRESETS[i].name, H.preset == i)) {
+                H.preset = i;
+                if (PRESETS[i].w) ui_close_popup();
+                else ui_open_popup(ui_id("size-pad"), preset);
+            }
+        }
+        ui_popup_end();
+    }
+    size_pad();
+    if (split) {
+        float rx = lx + lw + 2 * pad;
+        dl_rect(ui.dl, rect(rx - pad, r.y + pad, 1, r.h - 2 * pad), C_LINE);
+        return rect(rx, r.y + pad, r.x + r.w - pad - rx, r.h - pad - 10);
+    }
+    y += short_window ? 48 : 68;
+    return rect(lx, y, lw, r.y + r.h - y - 10);
+}
+#endif
+
 void home_frame(Rect r) {
     if (!H.loaded) home_prepare();
     dl_rect(ui.dl, r, C_BG);
+#ifdef __ANDROID__
+    Rect area = mobile_start(r);
+    float rx = area.x, ry = area.y;
+    cut_top(&area, 44);
+    if (ui.in.key_pressed[SAPP_KEYCODE_ESCAPE]) ui_close_popup();
+#else
     float pad = 56, lx = r.x + pad, lw = 300, y = r.y + 52;
 
     // who we are
@@ -215,27 +344,51 @@ void home_frame(Rect r) {
     // recent
     float rx = lx + lw + 72, rw = r.x + r.w - pad - rx, ry = r.y + 52;
     dl_rect(ui.dl, rect(rx - 36, r.y + 40, 1, r.h - 80), C_LINE);
+    Rect area = {rx, ry + 44, rw, r.y + r.h - ry - 68};
+#endif
     font_draw(ui.dl, F_H2, rx, ry + 20, "Recent", C_TX);
     if (arrlen(H.items)) {
         char n[16]; snprintf(n, sizeof(n), "%d", (int)arrlen(H.items));
         font_draw(ui.dl, F_MONO, rx + font_width(F_H2, "Recent") + 10, ry + 19, n, C_TX3);
     }
-    ry += 44;
-    Rect area = {rx, ry, rw, r.y + r.h - ry - 24};
     if (!arrlen(H.items)) {
+#ifdef __ANDROID__
+        font_draw_in(ui.dl, F_UI, rect(area.x, area.y, area.w, 24), ALIGN_LEFT, area.w < 214 ? "No projects yet" : "Saved animations will appear here.", C_TX3);
+#else
         font_draw_in(ui.dl, F_UI_MED, rect(area.x, area.y + 40, area.w, 20), ALIGN_LEFT, "Nothing here yet", C_TX2);
         font_draw_in(ui.dl, F_UI, rect(area.x, area.y + 64, area.w, 18), ALIGN_LEFT, "Animations you open or save show up here, with a picture of their first frame.", C_TX3);
+#endif
         return;
     }
+#ifdef __ANDROID__
+    float GAP = 12;
+    int cols = MAX(1, (int)((area.w + GAP) / 146));
+    float CW = (area.w + GAP) / cols - GAP;
+    float TH = clampf(CW * .5625f, 36, MAX(36, area.h - 58)), CH = TH + 58;
+    int rows = MAX(1, (int)((area.h + GAP) / (CH + GAP)));
+    int per_page = rows * cols, pages = ((int)arrlen(H.items) + per_page - 1) / per_page;
+    int page = H.page;
+    if (pages > 1) {
+        float x = area.x + area.w - 84;
+        if (ui_text_button(ui_id("recent-prev"), rect(x, ry - 5, 40, 42), "←", false)) page--;
+        if (ui_text_button(ui_id("recent-next"), rect(x + 42, ry - 5, 40, 42), "→", false)) page++;
+    }
+    H.page = page = CLAMP(page, 0, pages - 1);
+    H.scroll = page * rows * (CH + GAP);
+#else
     const float CW = 248, TH = 140, CH = TH + 58, GAP = 20;
     int cols = MAX(1, (int)((area.w + GAP) / (CW + GAP)));
     int rows = (int)((arrlen(H.items) + cols - 1) / cols);
     float content = rows * (CH + GAP);
     if (rect_has(area, ui.in.mouse) && ui_mouse_free() && ui.in.wheel_y) H.scroll -= ui.in.wheel_y * 60;
     H.scroll = clampf(H.scroll, 0, MAX(0, content - area.h));
+#endif
     dl_push_clip(ui.dl, rect(area.x - 6, area.y - 6, area.w + 12, area.h + 12));
     int open = -1, remove = -1;
     for (int i = 0; i < (int)arrlen(H.items); i++) {
+#ifdef __ANDROID__
+        if (i / per_page != page) continue;
+#endif
         Recent *it = &H.items[i];
         Rect card = {area.x + (i % cols) * (CW + GAP), area.y + (i / cols) * (CH + GAP) - H.scroll, CW, CH};
         if (card.y + card.h < area.y - 6 || card.y > area.y + area.h + 6) continue;
@@ -257,12 +410,19 @@ void home_frame(Rect r) {
         dl_rrect_border(ui.dl, th, 8, re.hover ? 2 : 1, re.hover ? C_AC : C_LINE);
         const char *name = it->path;
         for (const char *c = it->path; *c; c++) if (*c == '/' || *c == '\\') name = c + 1;
+#ifdef __ANDROID__
+        dl_push_clip(ui.dl, card);
+#endif
         font_draw_in(ui.dl, F_UI_MED, rect(card.x + 2, card.y + TH + 10, CW - 4, 18), ALIGN_LEFT, name, it->missing ? C_TX3 : re.hover ? C_TX : C_TX2);
         char meta[96];
         if (it->missing) snprintf(meta, sizeof(meta), "File not found");
         else when_text(it->when, meta, sizeof(meta));
         font_draw_in(ui.dl, F_SMALL, rect(card.x + 2, card.y + TH + 30, CW - 4, 16), ALIGN_LEFT, meta, C_TX3);
+#ifdef __ANDROID__
+        dl_pop_clip(ui.dl);
+#else
         ui_tooltip(id, card, it->path);
+#endif
         if (re.clicked) { if (it->missing) remove = i; else open = i; }
         if (re.right) { H.menu = i; ui_open_popup(ui_id("recent-menu"), rect(ui.in.mouse.x, ui.in.mouse.y, 1, 1)); }
     }
@@ -280,7 +440,11 @@ void home_frame(Rect r) {
         ui_popup_end();
     }
     if (remove >= 0) { free_thumb(&H.items[remove]); arrdel(H.items, remove); save_list(); }
+#ifdef __ANDROID__
+    else if (open >= 0) snprintf(H.pending_open, sizeof(H.pending_open), "%s", H.items[open].path);
+#else
     else if (open >= 0) { char p[512]; snprintf(p, sizeof(p), "%s", H.items[open].path); app_open_path(p); }
+#endif
 }
 
 /* ── splash ── */
@@ -290,9 +454,14 @@ void splash_draw(float alpha) {
     ui_overlay(true);
     Rect full = {0, 0, ui.w, ui.h};
     dl_rect(ui.dl, full, col_alpha(C_BG, alpha));
+#ifdef __ANDROID__
+    float cx = roundf(ui.w / 2), cy = roundf(ui.h / 2) - 36;
+    dl_image(ui.dl, rect(cx - 48, cy - 96, 96, 96), logo_view(256), col_alpha(hex(0xffffff), alpha), 0, 0, 1, 1);
+#else
     int mh = (int)roundf(96 * ui.scale);
     float mw = logo_mark_width(mh) / ui.scale, cx = roundf(ui.w / 2), cy = roundf(ui.h / 2) - 40;
     dl_image(ui.dl, rect(cx - mw / 2, cy - 96, mw, mh / ui.scale), logo_mark_view(mh), col_alpha(hex(0xffffff), alpha), 0, 0, 1, 1);
+#endif
     float tw = font_width(F_DISPLAY, "Vertexa");
     font_draw(ui.dl, F_DISPLAY, cx - tw / 2, cy + 44, "Vertexa", col_alpha(C_TX, alpha));
     Rect pill = {cx - (font_width(F_SMALL_SEMI, "ALPHA") + 14) / 2, cy + 58, font_width(F_SMALL_SEMI, "ALPHA") + 14, 18};

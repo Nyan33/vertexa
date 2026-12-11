@@ -66,13 +66,14 @@ void font_init(float scale) {
         fc->file = SPEC[f].file;
         fc->size = SPEC[f].size * scale;
         const Blob *b = &asset_fonts()[fc->file];
-        stbtt_pack_range pr[NRANGES];
+        // A missing glyph in one range must not be used as an index in a
+        // shorter range. stb_truetype caches that index per packing call.
         for (int r = 0; r < NRANGES; r++) {
             fc->chars[r] = calloc(RANGES[r].count, sizeof(stbtt_packedchar));
-            pr[r] = (stbtt_pack_range){.font_size = STBTT_POINT_SIZE(fc->size), .first_unicode_codepoint_in_range = RANGES[r].first,
-                                       .num_chars = RANGES[r].count, .chardata_for_range = fc->chars[r]};
+            if (!stbtt_PackFontRange(&pc, b->data, 0, STBTT_POINT_SIZE(fc->size),
+                                     RANGES[r].first, RANGES[r].count, fc->chars[r]))
+                vx_log("font atlas full (font %d, range %d)", f, r);
         }
-        if (!stbtt_PackFontRanges(&pc, b->data, 0, pr, NRANGES)) vx_log("font atlas full (font %d)", f);
         stbtt_InitFont(&fc->info, b->data, stbtt_GetFontOffsetForIndex(b->data, 0));
         fc->px_scale = stbtt_ScaleForMappingEmToPixels(&fc->info, fc->size);
         int x0, y0, x1, y1;

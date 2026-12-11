@@ -41,7 +41,8 @@ typedef struct DrawList {
 
 typedef struct { sg_pipeline p[PIPE_COUNT]; } PipeSet;
 
-void gfx_init(void);
+void gfx_init(sg_environment env);
+int gfx_target_samples(int requested);   // chooses a supported offscreen RGBA8 + depth/stencil sample count
 void gfx_shutdown(void);
 PipeSet gfx_make_pipes(int sample_count, sg_pixel_format color, sg_pixel_format depth);
 void gfx_free_pipes(PipeSet *ps);

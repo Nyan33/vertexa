@@ -1,6 +1,8 @@
 #include "gfx/render.h"
-#include "sokol/sokol_app.h"
-#include "sokol/sokol_glue.h"
+#if defined(SOKOL_GLES3)
+#include <GLES3/gl3.h>
+#include "gfx/render_gles.h"
+#else
 
 // One uber-shader draws everything: solid fills, glyphs, images, SDF rounded rects and
 // circles, the hue ring, the saturation/value square and anti-aliased capsules (lines).
@@ -118,8 +120,11 @@ static const char *HLSL_FX =
     "  return col * s + obj * (1.0 - col.a * s);\n"
     "}\n";
 
+#endif
+
 static struct {
     sg_shader shd, comp, fx;
+    int samples;
     sg_buffer vbuf, ibuf;
     size_t vcap, icap;
     sg_sampler smp, smp_near, smp_mip, smp_rep;
@@ -136,60 +141,76 @@ static sg_buffer make_buf(size_t size, bool index) {
     });
 }
 
-void gfx_init(void) {
-    G.shd = sg_make_shader(&(sg_shader_desc){
-        .vertex_func = {.source = HLSL_VS, .entry = "vs_main", .d3d11_target = "vs_5_0"},
-        .fragment_func = {.source = HLSL_PS, .entry = "ps_main", .d3d11_target = "ps_5_0"},
-        .attrs = {
-            [0] = {.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 0},
-            [1] = {.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 1},
-            [2] = {.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 2},
-            [3] = {.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 3},
-            [4] = {.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 4},
-        },
-        .uniform_blocks[0] = {.stage = SG_SHADERSTAGE_VERTEX, .size = 16, .hlsl_register_b_n = 0},
-        .views[0].texture = {.stage = SG_SHADERSTAGE_FRAGMENT, .image_type = SG_IMAGETYPE_2D, .sample_type = SG_IMAGESAMPLETYPE_FLOAT, .hlsl_register_t_n = 0},
-        .samplers[0] = {.stage = SG_SHADERSTAGE_FRAGMENT, .sampler_type = SG_SAMPLERTYPE_FILTERING, .hlsl_register_s_n = 0},
-        .texture_sampler_pairs[0] = {.stage = SG_SHADERSTAGE_FRAGMENT, .view_slot = 0, .sampler_slot = 0},
-        .label = "vx-uber",
-    });
-    G.comp = sg_make_shader(&(sg_shader_desc){
-        .vertex_func = {.source = HLSL_VS, .entry = "vs_main", .d3d11_target = "vs_5_0"},
-        .fragment_func = {.source = HLSL_COMP, .entry = "ps_main", .d3d11_target = "ps_5_0"},
-        .attrs = {
-            [0] = {.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 0},
-            [1] = {.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 1},
-            [2] = {.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 2},
-            [3] = {.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 3},
-            [4] = {.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 4},
-        },
-        .uniform_blocks[0] = {.stage = SG_SHADERSTAGE_VERTEX, .size = 16, .hlsl_register_b_n = 0},
-        .views[0].texture = {.stage = SG_SHADERSTAGE_FRAGMENT, .image_type = SG_IMAGETYPE_2D, .sample_type = SG_IMAGESAMPLETYPE_UNFILTERABLE_FLOAT, .hlsl_register_t_n = 0},
-        .views[1].texture = {.stage = SG_SHADERSTAGE_FRAGMENT, .image_type = SG_IMAGETYPE_2D, .sample_type = SG_IMAGESAMPLETYPE_UNFILTERABLE_FLOAT, .hlsl_register_t_n = 1},
-        .samplers[0] = {.stage = SG_SHADERSTAGE_FRAGMENT, .sampler_type = SG_SAMPLERTYPE_NONFILTERING, .hlsl_register_s_n = 0},   // unused (texels are loaded)
-        .texture_sampler_pairs[0] = {.stage = SG_SHADERSTAGE_FRAGMENT, .view_slot = 0, .sampler_slot = 0},
-        .texture_sampler_pairs[1] = {.stage = SG_SHADERSTAGE_FRAGMENT, .view_slot = 1, .sampler_slot = 0},
-        .label = "vx-composite",
-    });
-    G.fx = sg_make_shader(&(sg_shader_desc){
-        .vertex_func = {.source = HLSL_VS, .entry = "vs_main", .d3d11_target = "vs_5_0"},
-        .fragment_func = {.source = HLSL_FX, .entry = "ps_main", .d3d11_target = "ps_5_0"},
-        .attrs = {
-            [0] = {.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 0},
-            [1] = {.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 1},
-            [2] = {.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 2},
-            [3] = {.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 3},
-            [4] = {.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = 4},
-        },
-        .uniform_blocks[0] = {.stage = SG_SHADERSTAGE_VERTEX, .size = 16, .hlsl_register_b_n = 0},
-        .uniform_blocks[1] = {.stage = SG_SHADERSTAGE_FRAGMENT, .size = FX_P * 4, .hlsl_register_b_n = 0},
-        .views[0].texture = {.stage = SG_SHADERSTAGE_FRAGMENT, .image_type = SG_IMAGETYPE_2D, .sample_type = SG_IMAGESAMPLETYPE_UNFILTERABLE_FLOAT, .hlsl_register_t_n = 0},
-        .views[1].texture = {.stage = SG_SHADERSTAGE_FRAGMENT, .image_type = SG_IMAGETYPE_2D, .sample_type = SG_IMAGESAMPLETYPE_UNFILTERABLE_FLOAT, .hlsl_register_t_n = 1},
-        .samplers[0] = {.stage = SG_SHADERSTAGE_FRAGMENT, .sampler_type = SG_SAMPLERTYPE_NONFILTERING, .hlsl_register_s_n = 0},
-        .texture_sampler_pairs[0] = {.stage = SG_SHADERSTAGE_FRAGMENT, .view_slot = 0, .sampler_slot = 0},
-        .texture_sampler_pairs[1] = {.stage = SG_SHADERSTAGE_FRAGMENT, .view_slot = 1, .sampler_slot = 0},
-        .label = "vx-filter",
-    });
+// Shader layout and resource slots are deliberately shared between backends.
+enum { SH_UBER, SH_COMPOSITE, SH_FILTER };
+static sg_shader make_shader(int kind) {
+    const char *names[] = {"vx-uber", "vx-composite", "vx-filter"};
+    sg_shader_desc d = {.label = names[kind]};
+    d.uniform_blocks[0] = (sg_shader_uniform_block){.stage = SG_SHADERSTAGE_VERTEX, .size = 16, .hlsl_register_b_n = 0};
+    for (int i = 0; i < (kind == SH_UBER ? 1 : 2); i++) {
+        d.views[i].texture = (sg_shader_texture_view){
+            .stage = SG_SHADERSTAGE_FRAGMENT, .image_type = SG_IMAGETYPE_2D, .hlsl_register_t_n = (uint8_t)i,
+            .sample_type = kind == SH_UBER ? SG_IMAGESAMPLETYPE_FLOAT : SG_IMAGESAMPLETYPE_UNFILTERABLE_FLOAT,
+        };
+        d.texture_sampler_pairs[i] = (sg_shader_texture_sampler_pair){
+            .stage = SG_SHADERSTAGE_FRAGMENT, .view_slot = (uint8_t)i, .sampler_slot = 0,
+        };
+    }
+    d.samplers[0] = (sg_shader_sampler){
+        .stage = SG_SHADERSTAGE_FRAGMENT, .hlsl_register_s_n = 0,
+        .sampler_type = kind == SH_UBER ? SG_SAMPLERTYPE_FILTERING : SG_SAMPLERTYPE_NONFILTERING,
+    };
+    if (kind == SH_FILTER)
+        d.uniform_blocks[1] = (sg_shader_uniform_block){.stage = SG_SHADERSTAGE_FRAGMENT, .size = FX_P * sizeof(float), .hlsl_register_b_n = 0};
+#if defined(SOKOL_GLES3)
+    const char *ps[] = {GLSL_PS, GLSL_COMP, GLSL_FX};
+    const char *samplers[][2] = {{"tex", NULL}, {"src_t", "dst_t"}, {"t0", "t1"}};
+    d.vertex_func.source = GLSL_VS;
+    d.fragment_func.source = ps[kind];
+    d.uniform_blocks[0].glsl_uniforms[0] = (sg_glsl_shader_uniform){.type = SG_UNIFORMTYPE_FLOAT4, .glsl_name = "xf"};
+    if (kind == SH_FILTER)
+        d.uniform_blocks[1].glsl_uniforms[0] = (sg_glsl_shader_uniform){.type = SG_UNIFORMTYPE_FLOAT4, .array_count = FX_P / 4, .glsl_name = "P[0]"};
+    for (int i = 0; i < (kind == SH_UBER ? 1 : 2); i++) d.texture_sampler_pairs[i].glsl_name = samplers[kind][i];
+#else
+    const char *ps[] = {HLSL_PS, HLSL_COMP, HLSL_FX};
+    d.vertex_func = (sg_shader_function){.source = HLSL_VS, .entry = "vs_main", .d3d11_target = "vs_5_0"};
+    d.fragment_func = (sg_shader_function){.source = ps[kind], .entry = "ps_main", .d3d11_target = "ps_5_0"};
+    for (int i = 0; i < 5; i++)
+        d.attrs[i] = (sg_shader_vertex_attr){.hlsl_sem_name = "TEXCOORD", .hlsl_sem_index = (uint8_t)i};
+#endif
+    return sg_make_shader(&d);
+}
+
+#if defined(SOKOL_GLES3)
+static int samples_mask(GLenum format) {
+    GLint n = 0;
+    glGetInternalformativ(GL_RENDERBUFFER, format, GL_NUM_SAMPLE_COUNTS, 1, &n);
+    if (n <= 0) return 0;
+    GLint *counts = malloc((size_t)n * sizeof(*counts));
+    if (!counts) return 0;
+    glGetInternalformativ(GL_RENDERBUFFER, format, GL_SAMPLES, n, counts);
+    int flags = 0;
+    for (int i = 0; i < n; i++) if (counts[i] >= 2 && counts[i] <= 4) flags |= 1 << counts[i];
+    free(counts);
+    return flags;
+}
+#endif
+
+int gfx_target_samples(int requested) {
+#if defined(SOKOL_GLES3)
+    // The full-size group targets multiply memory use. Cap offscreen MSAA at
+    // 4x on mobile, and use only counts shared by both GLES formats.
+    for (int n = MIN(requested, 4); n > 1; n--) if (G.samples & (1 << n)) return n;
+    return 1;
+#else
+    return requested;
+#endif
+}
+
+void gfx_init(sg_environment env) {
+    G.shd = make_shader(SH_UBER);
+    G.comp = make_shader(SH_COMPOSITE);
+    G.fx = make_shader(SH_FILTER);
     G.smp_near = sg_make_sampler(&(sg_sampler_desc){
         .min_filter = SG_FILTER_NEAREST, .mag_filter = SG_FILTER_NEAREST,
         .wrap_u = SG_WRAP_CLAMP_TO_EDGE, .wrap_v = SG_WRAP_CLAMP_TO_EDGE,
@@ -206,14 +227,26 @@ void gfx_init(void) {
         .min_filter = SG_FILTER_LINEAR, .mag_filter = SG_FILTER_LINEAR,
         .wrap_u = SG_WRAP_CLAMP_TO_EDGE, .wrap_v = SG_WRAP_CLAMP_TO_EDGE,
     });
+#if defined(SOKOL_GLES3)
+    // These are the renderbuffer formats Sokol uses for multisample targets.
+    G.samples = samples_mask(GL_RGBA8) & samples_mask(GL_DEPTH32F_STENCIL8);
+    G.vcap = 2u << 20; G.icap = 512u << 10;
+#else
     G.vcap = 24u << 20; G.icap = 8u << 20;
+#endif
     G.vbuf = make_buf(G.vcap, false);
     G.ibuf = make_buf(G.icap, true);
-    sg_environment env = sglue_environment();
     G.swap = gfx_make_pipes(env.defaults.sample_count, env.defaults.color_format, env.defaults.depth_format);
 }
 
-void gfx_shutdown(void) { arrfree(G.vstage); arrfree(G.istage); }
+void gfx_shutdown(void) {
+    gfx_free_pipes(&G.swap);
+    sg_destroy_sampler(G.smp); sg_destroy_sampler(G.smp_near); sg_destroy_sampler(G.smp_mip); sg_destroy_sampler(G.smp_rep);
+    sg_destroy_shader(G.shd); sg_destroy_shader(G.comp); sg_destroy_shader(G.fx);
+    sg_destroy_buffer(G.vbuf); sg_destroy_buffer(G.ibuf);
+    arrfree(G.vstage); arrfree(G.istage);
+    memset(&G, 0, sizeof(G));
+}
 PipeSet *gfx_swapchain_pipes(void) { return &G.swap; }
 sg_sampler gfx_linear_sampler(void) { return G.smp; }
 
@@ -345,6 +378,15 @@ void gfx_upload(DrawList **lists, int n) {
 void gfx_draw(DrawList *dl, PipeSet *ps, int fb_w, int fb_h) {
     if (!arrlen(dl->cmd)) return;
     float xf[4] = {2.0f / fb_w, 2.0f / fb_h, 0, 0};
+#if defined(SOKOL_GLES3)
+    // Keep uploaded images, offscreen targets and readback in the same row
+    // order. Present the window's native lower-left framebuffer the usual way.
+    bool scissor_top_left = ps == &G.swap;
+    xf[1] *= scissor_top_left ? -1.0f : 1.0f;
+    xf[2] = scissor_top_left ? 1.0f : -1.0f;
+#else
+    const bool scissor_top_left = true;
+#endif
     int cur = -1;
     for (ptrdiff_t i = 0; i < arrlen(dl->cmd); i++) {
         DrawCmd *c = &dl->cmd[i];
@@ -358,7 +400,7 @@ void gfx_draw(DrawList *dl, PipeSet *ps, int fb_w, int fb_h) {
             sg_apply_pipeline(ps->p[cur]);
             sg_apply_uniforms(0, &SG_RANGE(xf));
         }
-        sg_apply_scissor_rect(x0, y0, x1 - x0, y1 - y0, true);
+        sg_apply_scissor_rect(x0, y0, x1 - x0, y1 - y0, scissor_top_left);
         if (c->pipe == PIPE_FILTER && c->ub >= 0) sg_apply_uniforms(1, &(sg_range){dl->ub + c->ub, FX_P * sizeof(float)});
         if (c->pipe == PIPE_COMPOSITE || c->pipe == PIPE_FILTER)
             sg_apply_bindings(&(sg_bindings){
@@ -377,7 +419,7 @@ void gfx_draw(DrawList *dl, PipeSet *ps, int fb_w, int fb_h) {
             });
         sg_draw((int)(dl->base_i + c->first), (int)c->count, 1);
     }
-    sg_apply_scissor_rect(0, 0, fb_w, fb_h, true);
+    sg_apply_scissor_rect(0, 0, fb_w, fb_h, scissor_top_left);
 }
 
 /* ── draw list building ── */

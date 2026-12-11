@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Vertexa VERSION 2.0.0 DESCRIPTION "2D vector animation studio" LANGUAGES C RC)
+project(Vertexa VERSION 2.0.0 DESCRIPTION "2D vector animation studio" LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
 endif()
 
-if(NOT WIN32)
+if(NOT WIN32 AND NOT ANDROID)
     message(FATAL_ERROR "Vertexa v2 currently targets Windows (D3D11). Other platforms come later.")
 endif()
 
@@ -51,9 +51,26 @@ set(VX_SOURCES
     src/io/sut.c
     src/audio/audio.c
     src/audio/decoders.c
-    src/platform/win32.c
-    src/platform/capture_win32.c
 )
+
+# Fonts/icons are embedded in both targets.
+file(GLOB VX_FONT_FILES ${CMAKE_SOURCE_DIR}/assets/fonts/*.ttf ${CMAKE_SOURCE_DIR}/assets/icons/*.ttf ${CMAKE_SOURCE_DIR}/assets/brand/*.png)
+set_source_files_properties(src/assets.c PROPERTIES OBJECT_DEPENDS "${VX_FONT_FILES}")
+set_source_files_properties(src/audio/decoders.c PROPERTIES COMPILE_OPTIONS "-w")
+
+if(ANDROID)
+    list(REMOVE_ITEM VX_SOURCES src/io/fla.c src/io/sut.c)
+    add_library(vertexa SHARED ${VX_SOURCES} src/app/android_workspace.c src/platform/android.c src/platform/android_input.c src/platform/capture_gles.c)
+    target_include_directories(vertexa PRIVATE src third_party)
+    target_compile_definitions(vertexa PRIVATE SOKOL_GLES3
+        _stricmp=strcasecmp _strnicmp=strncasecmp
+        VX_ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets")
+    target_link_libraries(vertexa PRIVATE android log EGL GLESv3 aaudio m)
+    target_link_options(vertexa PRIVATE "-Wl,--no-undefined" "-Wl,-z,max-page-size=16384")
+    return()
+endif()
+enable_language(RC)
+list(APPEND VX_SOURCES src/platform/win32.c src/platform/capture_win32.c)
 
 # the exe icon Explorer shows (the window icon is set at run time from the embedded PNG)
 file(WRITE ${CMAKE_BINARY_DIR}/vertexa.rc "1 ICON \"${CMAKE_SOURCE_DIR}/assets/brand/vertexa.ico\"\n")
