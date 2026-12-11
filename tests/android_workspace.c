@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <stdarg.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define SOKOL_GFX_IMPL
@@ -173,6 +174,56 @@ static void back(void) {
     ui.in.key_pressed[SAPP_KEYCODE_ESCAPE] = false;
     tick();
 }
+static int drawing_items(void) {
+    Drawing *d = st_drawing(false);
+    return d ? (int)arrlen(d->items) : 0;
+}
+
+static void smart_shape_contact(void) {
+    Rect stage = stage_rect();
+    int x = (int)stage.x + 56, y = (int)(stage.y + stage.h / 2);
+    u8 freehand[16][100][4], snapped[16][100][4];
+    int original = drawing_items();
+    float saved_size = app.brush_size;
+    bool saved_fixed = app.size_fixed;
+    assert(app.smart_shape && app.tool == 'B');
+    app.brush_size = 8; app.size_fixed = true;
+    PenSample p = {.x=x,.y=y,.pressure=.22f};
+    assert(pen(PEN_DOWN, &p));
+    for (int i = 1; i < 26; i++) {
+        p.x = x + i * 6; p.y = y + 1.65f * sinf(i * .49f);
+        p.pressure = .22f + .029f * i;
+        assert(pen(PEN_MOVE, &p));
+    }
+    tick();
+    glReadPixels(x+12, h-y-8, 100, 16, GL_RGBA, GL_UNSIGNED_BYTE, freehand);
+    struct timespec held = {.tv_nsec=535000000};
+    while (nanosleep(&held, &held) != 0) {}
+    tick(); // same app_frame/Stage passes, intentionally no additional pen packet
+    glReadPixels(x+12, h-y-8, 100, 16, GL_RGBA, GL_UNSIGNED_BYTE, snapped);
+    assert(memcmp(snapped, freehand, sizeof(snapped)) != 0);
+    assert(drawing_items() == original && contact_ring_radius() > 0);
+    assert(pen(PEN_UP, NULL)); tick();
+    Item *it = &st_drawing(false)->items[original];
+    assert(drawing_items() == original + 1 && (it->flags & ITF_LINEAR));
+    assert(arrlast(it->pts).r > it->pts[0].r);
+    assert(contact_ring_radius() == 0);
+    app_undo(); tick();
+    assert(drawing_items() == original);
+
+    // A canceled held shape must not return as ink or as an undo history item.
+    p.x = x; p.y = y;
+    assert(pen(PEN_DOWN, &p));
+    p.x += 100; assert(pen(PEN_MOVE, &p));
+    held = (struct timespec){.tv_nsec=535000000};
+    while (nanosleep(&held, &held) != 0) {}
+    tick();
+    vx_android_drop_pen(); vx_android_navigate(p.x,p.y,1,1,1.02f); tick();
+    assert(!stage_pen_active() && contact_ring_radius() == 0 && drawing_items() == original);
+    stage_fit(); tick();
+    app.brush_size = saved_size; app.size_fixed = saved_fixed;
+}
+
 static void stroke(void) {
     Rect r = stage_rect();
     PenSample p = {r.x + r.w/2, r.y + r.h/2, .8f, 0, false};
@@ -193,6 +244,59 @@ static void recent_preview(int x, int y) {
         if (p[i][j][0] < 210) ink++;
     }
     assert(paper > 900 && ink > 3);
+}
+
+static bool theme_file_has(const char *text) {
+    char path[1024], content[8192];
+    assert(plat_config_path("themes.txt", path, sizeof(path)));
+    FILE *f = fopen(path, "rb"); assert(f);
+    size_t n = fread(content, 1, sizeof(content) - 1, f);
+    fclose(f); content[n] = 0;
+    return strstr(content, text) != NULL;
+}
+
+static void exercise_custom_theme(void) {
+    // All operations are ordinary taps in the minimum Android viewport.
+    assert(w == 320 && h == 280 && !app.settings);
+    Color previous = C_AC, art = app.fill;
+    tap(220,24); tap(250,82); assert(app.settings);  // editor gear > Theme
+    tap(81,244);  // New theme, an independent copy of the active preset
+    tap(110,92);  // Accent
+    tap(209,154); tap(160,154);
+    assert(C_AC == previous && app.fill == art);  // draft stays separate from the UI and brush
+    tap(250,244); tap(250,244);  // Done > Save
+    Color saved = C_AC;
+    assert(saved != previous && app.fill == art);
+    assert(theme_file_has("@Custom\t") && theme_file_has("\nCustom\t"));
+    THEME[TC_AC] = previous;
+    settings_load();
+    assert(C_AC == saved);
+
+    tap(270,184);  // Edit Custom on the revealed preset page
+    tap(110,92); tap(160,111); tap(154,140);  // change Accent
+    tap(75,244);   // Reset color
+    tap(250,244); tap(250,244);  // Done > Save
+    assert(C_AC == saved);
+
+    tap(81,244); tap(250,244);   // another copy > Save
+    assert(theme_file_has("@Custom 2\t") && theme_file_has("\nCustom 2\t"));
+    tap(270,136);  // Edit Custom 2
+    tap(110,92); tap(208,154); tap(149,140);
+    back(); back();  // Color -> draft roles -> presets: discard unsaved edit
+    assert(app.settings && C_AC == saved);
+
+    tap(270,136); tap(45,244); // edit > trash
+    tap(70,244);              // Cancel delete
+    assert(theme_file_has("\nCustom 2\t") && C_AC == saved);
+    tap(45,244); tap(250,244); // Confirm delete of active Custom 2
+    assert(!theme_file_has("Custom 2\t") && C_AC == previous);
+    assert(theme_file_has("\nCustom\t") && theme_file_has("@Graphite\t"));
+
+    // Reapply the remaining preset, then prove a built-in was not modified.
+    tap(120,184); assert(C_AC == saved);
+    tap(159,244); tap(120,136); assert(C_AC == previous);
+    assert(app.fill == art);
+    back(); assert(!app.settings);
 }
 
 static void exercise(void) {
@@ -273,8 +377,8 @@ static void exercise(void) {
     w = 1280; h = 800; tick(); assert(stage_rect().w == 1232);
     tap(w-168,24); assert(app.settings);
     tap(840,125);  // Theme
-    tap(640,291); assert(col_rgb(C_AC) == 0x7c8cff);
-    tap(640,203); assert(col_rgb(C_AC) == 0xff5a36);
+    tap(640,227); assert(col_rgb(C_AC) == 0x7c8cff);
+    tap(640,179); assert(col_rgb(C_AC) == 0xff5a36);
     tap(344,79); assert(!app.settings);
     tap(w-72,24); assert(android_sheet_open()); // tablet: color before Library
     tap(w-24,22); assert(!android_sheet_open());
@@ -290,20 +394,24 @@ static void exercise(void) {
 
     tap(220,24); assert(app.settings); // compact phone Settings gear
     assert(!pen(PEN_DOWN, &p));
+    assert(!app.smart_shape);
+    tap(240,173); assert(app.smart_shape); // Smart Shape on the first compact page
+    tap(256,244);  // Auto-save
     tap(103,173); assert(app.autosave_min == 1);
     tap(256,244);  // next setting: Recovery
     tap(132,173); assert(app.recovery_min == 1);
     tap(160,84);   // Performance tab
     tap(240,173); assert(app.gpu_low);
     back(); assert(!app.settings && !app.home);
-    app.autosave_min = app.recovery_min = 0; app.gpu_low = false;
+    app.autosave_min = app.recovery_min = 0; app.gpu_low = app.smart_shape = false;
     settings_load();
-    assert(app.autosave_min == 1 && app.recovery_min == 1 && app.gpu_low);
+    assert(app.autosave_min == 1 && app.recovery_min == 1 && app.gpu_low && app.smart_shape);
     tap(220,24); assert(app.settings);
     tap(160,84); tap(85,173); assert(!app.gpu_low);
     tap(34,36); assert(!app.settings); // back button at smallest screen
+    exercise_custom_theme();
 
-    w = 320; h = 600; tick(); stroke();
+    w = 320; h = 600; tick(); smart_shape_contact(); stroke();
     tap(22,24); assert(app_modal());
     tap(160,338); assert(!app_modal() && !app.home);  // Cancel
     tap(22,24); tap(253,338); assert(app.home);       // Save and close
@@ -329,5 +437,5 @@ int main(int argc, char **argv) {
     exercise();
     font_shutdown(); gfx_shutdown(); sg_shutdown();
     eglDestroyContext(egl,ctx); eglDestroySurface(egl,surface); eglTerminate(egl);
-    puts("PASS: native Home, touch editor, settings, contact-only cursor, HSVA, layer delete/reparent, history and VXA reopen");
+    puts("PASS: native Home, touch editor, settings, timed Smart Shape preview/Undo, contact-only cursor, HSVA, layer delete/reparent, history and VXA reopen");
 }

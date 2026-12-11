@@ -24,7 +24,12 @@ on arm64-v8a or x86_64). It can sit alongside the earlier Java prototype in
   **folder** at the top right opens the project Library (symbols and images).
   The **gear** on Home or in the editor opens app-wide **Settings**. Use
   **Previous** and **Next** to page through settings on a small screen.
-  Changes persist on this device.
+  Changes persist on this device. Under **Theme**, tap **New theme** to copy
+  the active colors or use the pencil to edit a saved custom theme. Pick a
+  UI color, adjust it with the original color wheel, then tap **Done** and
+  **Save**. **Reset color** restores that color to its value before editing.
+  Saved themes are available alongside the built-in presets. The drawing
+  palette is separate.
 - The tool dock sits above the timeline on portrait phones and on the right
   in landscape or on a tablet. Tap the active **brush** for presets, or the
   **six dots** for more tools. Tap the **color circle** at the end of the phone
@@ -33,7 +38,11 @@ on arm64-v8a or x86_64). It can sit alongside the earlier Java prototype in
 - **Stage:** draw with one finger or a stylus. Quick two-finger tap undoes an
   edit; move two fingers to pan or pinch to zoom. Brush Pressure and Tilt
   controls are in Properties. Actual pressure, tilt and eraser support depend
-  on the device and pen.
+  on the device and pen. In **Settings → General → Smart Shape**, choose
+  **Draw and hold** to snap confident lines, ellipses, triangles and
+  quadrilaterals. Draw a shape, hold the tip still for about half a second,
+  then lift to commit one undoable stroke. Move again to go back to freehand.
+  Smart Shape is off by default and does not change how the eraser works.
 - **Timeline:** the stack button expands or collapses the layer/frame grid.
   Short landscape windows start with playback controls only. **+** adds a
   vector layer. Select a layer and tap the **trash** beside **+** to delete

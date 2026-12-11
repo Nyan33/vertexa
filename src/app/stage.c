@@ -1,5 +1,6 @@
 // Stage: view (zoom / pan), offscreen MSAA rendering, tool input, edit-in-place context.
 #include "app/app.h"
+#include "brush/smart_shape.h"
 #include "gfx/cursors.h"
 #include "render/scene.h"
 #include "geom/geom.h"
@@ -25,7 +26,7 @@ static struct {
     PipeSet pipes;
     Frame F;
     RenderKey last; bool valid; u32 force;
-    Builder b; bool drawing; char draw_tool;
+    Builder b; SmartShape smart; bool drawing; char draw_tool;
     Drawing erase_preview;    // borrows item data for the duration of a render, owns only the array
     bool panning; V2 pan_m; float pan_ox, pan_oy;
     bool space;
@@ -180,18 +181,48 @@ static BrushOpts opts_for(char tool) {
     return o;
 }
 
+static double stroke_clock(void) { return stm_ms(stm_now()); }
+
+static void begin_stroke(char tool, bool eraser_tip) {
+    BrushOpts o = opts_for(tool);
+    bb_begin(&S.b, o);
+    bool smart = app.smart_shape && !o.erase && !eraser_tip;
+    smart_begin(&S.smart, smart, o.unit, smart ? stroke_clock() : 0);
+    S.draw_tool = tool;
+    S.drawing = true;
+}
+
+static void stroke_sample(V2 p, float pressure, float tilt) {
+    bb_add(&S.b, p.x, p.y, pressure, tilt);
+    if (S.smart.enabled) smart_sample(&S.smart, p, stroke_clock());
+}
+
+static void stroke_hold(void) {
+    if (S.drawing && S.smart.enabled) smart_update(&S.smart, stroke_clock());
+}
+
+static void cancel_stroke(void) {
+    bb_free(&S.b);
+    S.drawing = S.pen_drawing = S.smart.enabled = false;
+    if (ui.active == ui_id("stage")) ui.active = 0;
+    S.force++;
+}
+
 static void feed_samples(void) {
     if (!S.drawing || S.pen_drawing) return;
     for (int i = 0; i < ui.nmsamples; i++) {
         V2 p = st_local(ui.msamples[i]);
-        bb_add(&S.b, p.x, p.y, 1, 0);
+        stroke_sample(p, 1, 0);
     }
 }
 
 static void finish_stroke(void) {
     if (!S.drawing) return;
+    stroke_hold();
     S.drawing = false;
     Stroke st = bb_finish(&S.b);
+    smart_apply(&S.smart, &st);
+    S.smart.enabled = false;
     if (!arrlen(st.pts)) { item_free(&st); return; }
     app_commit();
     Drawing *dr = st_drawing(true);
@@ -206,11 +237,7 @@ static void finish_stroke(void) {
 bool stage_pen_active(void) { return S.pen_drawing; }
 
 void stage_pen_discard(void) {
-    if (!S.pen_drawing) return;
-    bb_free(&S.b);
-    S.drawing = S.pen_drawing = false;
-    if (ui.active == ui_id("stage")) ui.active = 0;
-    S.force++;
+    if (S.pen_drawing) cancel_stroke();
 }
 
 static bool pen_input(PenPhase phase, const PenSample *sample) {
@@ -222,21 +249,22 @@ static bool pen_input(PenPhase phase, const PenSample *sample) {
             !app_tool_paints(app.tool) || !rect_has(S.r, p) || st_cannot_edit()) return false;
         for (int i = 0; i < S.npen_holes; i++) if (rect_has(S.pen_holes[i], p)) return false;
         if (app.playing) app_play(false);
-        S.draw_tool = (app.tool == 'B' && sample->eraser && !app.pen_eraser_tool) ? 'E' : app.tool;
-        bb_begin(&S.b, opts_for(S.draw_tool));
-        S.drawing = S.pen_drawing = true;
+        begin_stroke((app.tool == 'B' && sample->eraser && !app.pen_eraser_tool) ? 'E' : app.tool, sample->eraser);
+        S.pen_drawing = true;
         ui.active = ui_id("stage");
         ui.focus = 0;
     }
     if (!S.pen_drawing) return false;
     if (phase == PEN_UP || phase == PEN_CANCEL) {
-        // Keep the ink already received on capture/focus loss, and finish exactly once.
+        // Windows retains its raw ink on capture loss. Android aborts its
+        // contact instead (stage_pen_discard). Neither may snap on cancel.
+        if (phase == PEN_CANCEL) S.smart.enabled = false;
         finish_stroke();
         S.pen_drawing = false;
         if (ui.active == ui_id("stage")) ui.active = 0;
     } else {
         V2 p = st_local(v2(sample->x, sample->y));
-        bb_add(&S.b, p.x, p.y, sample->pressure, sample->tilt);
+        stroke_sample(p, sample->pressure, sample->tilt);
         if (plat_pen_logging()) plat_pen_log("  stage native %s %.1f %.1f -> drawing %.1f %.1f pressure %.2f",
                                             phase == PEN_DOWN ? "DOWN" : "MOVE", sample->x, sample->y, p.x, p.y, sample->pressure);
         ui.in.mouse = v2(sample->x, sample->y);
@@ -486,11 +514,8 @@ void stage_ui(Rect r) {
                 if (why) app_toast("%s", why);
                 else {
                     if (app.playing) app_play(false);
-                    S.draw_tool = t;
-                    bb_begin(&S.b, opts_for(t));
-                    S.drawing = true;
-                    V2 p = st_local(ui.in.mouse);
-                    bb_add(&S.b, p.x, p.y, 1, 0);
+                    begin_stroke(t, false);
+                    stroke_sample(st_local(ui.in.mouse), 1, 0);
                 }
             }
             break;
@@ -513,8 +538,17 @@ void stage_ui(Rect r) {
         S.ox = S.pan_ox + ui.in.mouse.x - S.pan_m.x; S.oy = S.pan_oy + ui.in.mouse.y - S.pan_m.y; S.fitted = false;
         if (!ui.in.down[MB_LEFT] && !ui.in.down[MB_MIDDLE]) S.panning = false;
     }
+    if (S.drawing && S.smart.enabled) {
+        if (ui.in.key_pressed[SAPP_KEYCODE_ESCAPE]) cancel_stroke();
+        else if (pan_mode || S.panning || app_modal() || ui.in.wheel_y || ui.in.wheel_x)
+            S.smart.enabled = false;
+    }
     feed_samples();
-    if (S.drawing && !S.pen_drawing && !ui.in.down[MB_LEFT]) finish_stroke();
+    if (S.drawing && !S.pen_drawing && !ui.in.down[MB_LEFT]) {
+        if (S.smart.enabled && ui.left_release_event)
+            smart_sample(&S.smart, st_local(ui.left_release_pos), stroke_clock());
+        finish_stroke();
+    }
 
     // stage image and overlays
     if (S.tgt.v_tex.id) dl_image(ui.dl, r, S.tgt.v_tex.id, 0xffffffff, 0, 0, 1, 1);
@@ -681,9 +715,14 @@ int stage_lists(DrawList **out, int cap) {
     DrawList *dl = frame_dl(&S.F);
     if (!app.playing && !text_editing()) select_render(dl, em);
     if (S.drawing && !S.b.o.erase) {
-        Stroke live;
+        // The frame loop ticks even when Android stops sending MOVE events.
+        stroke_hold();
+        Stroke live, snap;
         bb_live(&S.b, &live);
-        render_stroke(&S.F, &live, em, live.color);
+        bool fitted = smart_stroke(&S.smart, &live, &snap);
+        const Stroke *ink = fitted ? &snap : &live;
+        render_stroke(&S.F, ink, em, ink->color);
+        if (fitted) arrfree(snap.pts);
         dl = frame_dl(&S.F);   // an image stroke ends in a new segment
     }
     for (int i = 0; i < nprev; i++) {

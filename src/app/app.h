@@ -146,6 +146,7 @@ typedef struct {
     int undo_steps;
     float ui_zoom;                // interface size on top of the system DPI scale
     bool pen_eraser_tool;         // the pen's eraser end uses the current tool instead of erasing
+    bool smart_shape;             // opt-in draw-and-hold geometric ink
     bool size_fixed;              // brush / pencil / eraser sizes in screen pixels instead of document pixels
     bool gpu_low;                 // low memory: no stage anti-aliasing, 75 % stage resolution
     int msaa;                     // stage anti-aliasing samples (1, 2, 4, 8)

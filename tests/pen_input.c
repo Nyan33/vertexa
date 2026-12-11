@@ -40,6 +40,9 @@ static LRESULT test_call(WNDPROC orig, HWND h, UINT m, WPARAM w, LPARAM l) { for
 #undef ClientToScreen
 #undef GetMessageExtraInfo
 #undef CallWindowProcW
+#define SOKOL_TIME_IMPL
+#include "sokol/sokol_time.h"
+#undef SOKOL_TIME_IMPL
 #include "../src/app/stage.c"
 
 App app;
@@ -86,6 +89,7 @@ static void down(void) {
     feed_samples(); assert(S.drawing); // no mouse button is down
 }
 int main(void) {
+    stm_setup();
     reset('B'); down();
     pointer(WM_POINTERUPDATE, 6, 200, 200, POINTER_FLAG_INCONTACT, 0);
     assert(W.pen_id == 5 && arrlen(S.b.pts) == 1); // another pointer cannot feed or end this stroke

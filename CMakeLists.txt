@@ -31,6 +31,7 @@ set(VX_SOURCES
     src/geom/cutter.c
     src/render/scene.c
     src/brush/brush.c
+    src/brush/smart_shape.c
     src/app/app.c
     src/app/stage.c
     src/app/text.c
@@ -101,7 +102,7 @@ target_link_options(vertexa PRIVATE $<IF:$<CONFIG:Release>,-mwindows,-mconsole> 
 option(VX_INPUT_TESTS "Build the native pen input regression test" OFF)
 if(VX_INPUT_TESTS)
     enable_testing()
-    add_executable(pen_input_test tests/pen_input.c src/brush/brush.c src/doc/doc.c)
+    add_executable(pen_input_test tests/pen_input.c src/brush/brush.c src/brush/smart_shape.c src/doc/doc.c)
     target_include_directories(pen_input_test PRIVATE src third_party)
     target_compile_definitions(pen_input_test PRIVATE _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
     # The harness includes production translation units to reach their private input handlers.
@@ -170,4 +171,18 @@ if(VX_INPUT_TESTS)
     target_link_options(text_test PRIVATE -flto -static)
     target_link_libraries(text_test PRIVATE m)
     add_test(NAME editable_text COMMAND text_test)
+
+    add_executable(smart_shape_test tests/smart_shape.c src/brush/smart_shape.c src/brush/brush.c src/doc/doc.c)
+    target_include_directories(smart_shape_test PRIVATE src third_party)
+    target_compile_options(smart_shape_test PRIVATE -O2 -flto -fwhole-program)
+    target_link_options(smart_shape_test PRIVATE -flto -static)
+    target_link_libraries(smart_shape_test PRIVATE m)
+    add_test(NAME smart_shape COMMAND smart_shape_test)
+
+    add_executable(pen_stage_test tests/pen_stage.c src/brush/smart_shape.c src/brush/brush.c src/doc/doc.c)
+    target_include_directories(pen_stage_test PRIVATE src third_party)
+    target_compile_options(pen_stage_test PRIVATE -O2 -flto -fwhole-program)
+    target_link_options(pen_stage_test PRIVATE -flto -static)
+    target_link_libraries(pen_stage_test PRIVATE m)
+    add_test(NAME pen_stage COMMAND pen_stage_test)
 endif()

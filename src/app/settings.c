@@ -44,6 +44,16 @@ static struct {
     char newname[48];
 } S;
 
+#ifdef __ANDROID__
+enum { TT_BROWSE, TT_ROLES, TT_COLOR, TT_DELETE };
+static struct {
+    int view, browse_page, role_page, reveal, role;
+    bool existing;
+    ThemePreset before, draft;
+    float h, s, v;
+} TT;
+#endif
+
 /* ── presets ── */
 
 static const ThemePreset *find(const char *name) {
@@ -64,6 +74,12 @@ static void apply(const ThemePreset *p) {
     snprintf(S.name, sizeof(S.name), "%s", p->name);
     S.dirty = true;
 }
+static int upsert_theme(const ThemePreset *p) {
+    int k = user_index(p->name);
+    if (k >= 0) S.user[k] = *p;
+    else { k = (int)arrlen(S.user); arrput(S.user, *p); }
+    return k;
+}
 static void current_as(ThemePreset *p, const char *name) {
     snprintf(p->name, sizeof(p->name), "%s", name);
     for (int i = 0; i < TC_COUNT; i++) p->rgb[i] = col_rgb(THEME[i]);
@@ -76,18 +92,24 @@ static void write_line(FILE *f, const char *prefix, const char *name, const u32 
     for (int i = 0; i < TC_COUNT; i++) fprintf(f, "%s=%06X%s", ROLES[i].key, rgb[i], i + 1 < TC_COUNT ? " " : "\n");
 }
 
-static void save(void) {
+static bool save(void) {
     S.dirty = false;
-    char path[1024];
-    if (!plat_config_path("themes.txt", path, sizeof(path))) return;
-    FILE *f = plat_fopen(path, "wb");
-    if (!f) return;
+    char path[1024], tmp[1024];
+    if (!plat_config_path("themes.txt", path, sizeof(path)) ||
+        !plat_config_path("themes.txt.tmp", tmp, sizeof(tmp))) return false;
+    FILE *f = plat_fopen(tmp, "wb");
+    if (!f) { app_toast("Couldn't save themes"); return false; }
     fprintf(f, "# Vertexa themes: name<TAB>role=RRGGBB ... ; the line starting with @ is the theme in use\n");
     ThemePreset cur;
     current_as(&cur, S.name);
     write_line(f, "@", cur.name, cur.rgb);
     for (ptrdiff_t i = 0; i < arrlen(S.user); i++) write_line(f, "", S.user[i].name, S.user[i].rgb);
-    fclose(f);
+    bool ok = !ferror(f);
+    if (fclose(f) != 0) ok = false;
+    if (ok && plat_replace_file(tmp, path)) return true;
+    plat_remove(tmp);
+    app_toast("Couldn't save themes");
+    return false;
 }
 
 static void parse_colors(char *s, u32 *rgb) {
@@ -102,6 +124,7 @@ static void parse_colors(char *s, u32 *rgb) {
 }
 
 static void themes_load(void) {
+    arrsetlen(S.user, 0);
     snprintf(S.name, sizeof(S.name), "%s", BUILTIN[0].name);
     S.role = TC_AC;
     char path[1024];
@@ -138,11 +161,9 @@ static void save_preset(char *name) {
     for (int i = 0; i < COUNT(BUILTIN); i++) if (!strcmp(BUILTIN[i].name, final)) { snprintf(final, sizeof(final), "%.40s (mine)", name); break; }
     ThemePreset p;
     current_as(&p, final);
-    int k = user_index(final);
-    if (k >= 0) S.user[k] = p; else arrput(S.user, p);
+    upsert_theme(&p);
     snprintf(S.name, sizeof(S.name), "%s", final);
-    save();
-    app_toast("Theme \xE2\x80\x9C%s\xE2\x80\x9D saved", final);
+    if (save()) app_toast("Theme \xE2\x80\x9C%s\xE2\x80\x9D saved", final);
 }
 
 /* ── layouts ── */
@@ -266,7 +287,7 @@ static struct {
 
 static void prefs_defaults(void) {
     app.autosave_min = 0; app.recovery_min = 2; app.undo_steps = 100; app.ui_zoom = 1;
-    app.scrub_audio = true;
+    app.scrub_audio = true; app.smart_shape = false;
     app.pen_eraser_tool = false; app.size_fixed = false; app.gpu_low = false; app.msaa = 8; app.stage_res = 100; app.stats = false;
 }
 
@@ -276,8 +297,8 @@ static void prefs_save(void) {
     if (!plat_config_path("settings.txt", path, sizeof(path))) return;
     FILE *f = plat_fopen(path, "wb");
     if (!f) return;
-    fprintf(f, "# Vertexa settings\nautosave=%d\nrecovery=%d\nundo=%d\nui_zoom=%g\npen_eraser_tool=%d\nsize_fixed=%d\ngpu_low=%d\nmsaa=%d\nstage_res=%d\nstats=%d\nscrub_audio=%d\n",
-            app.autosave_min, app.recovery_min, app.undo_steps, app.ui_zoom, app.pen_eraser_tool, app.size_fixed, app.gpu_low, app.msaa, app.stage_res, app.stats, app.scrub_audio);
+    fprintf(f, "# Vertexa settings\nautosave=%d\nrecovery=%d\nundo=%d\nui_zoom=%g\npen_eraser_tool=%d\nsize_fixed=%d\ngpu_low=%d\nmsaa=%d\nstage_res=%d\nstats=%d\nscrub_audio=%d\nsmart_shape=%d\n",
+            app.autosave_min, app.recovery_min, app.undo_steps, app.ui_zoom, app.pen_eraser_tool, app.size_fixed, app.gpu_low, app.msaa, app.stage_res, app.stats, app.scrub_audio, app.smart_shape);
     fclose(f);
 }
 
@@ -296,6 +317,7 @@ static void prefs_load(void) {
         else if (!strcmp(key, "undo")) app.undo_steps = CLAMP((int)v, 10, 2000);
         else if (!strcmp(key, "ui_zoom")) app.ui_zoom = clampf(v, 0.75f, 2);
         else if (!strcmp(key, "scrub_audio")) app.scrub_audio = v != 0;
+        else if (!strcmp(key, "smart_shape")) app.smart_shape = v != 0;
         else if (!strcmp(key, "pen_eraser_tool")) app.pen_eraser_tool = v != 0;
         else if (!strcmp(key, "gpu_low")) app.gpu_low = v != 0;
         else if (!strcmp(key, "size_fixed")) app.size_fixed = v != 0;
@@ -334,6 +356,9 @@ void settings_open(int page) {
 #ifdef __ANDROID__
     if (P.page != SET_PERFORMANCE && P.page != SET_THEME) P.page = SET_GENERAL;
     P.touch_page = 0;
+    TT.view = TT_BROWSE;
+    TT.browse_page = 0;
+    TT.reveal = -1;
 #endif
 }
 
@@ -377,7 +402,18 @@ static bool close_button(Rect b) {
 
 /* ── General ── */
 
+static void smart_shape_setting(Rect c) {
+    static const char *modes[] = {"Off", "Draw and hold"};
+    Rect ctl = row(c, "Smart Shape", "Hold still after drawing to straighten the shape", 300);
+    int next = ui_segmented(ui_id("pref-smart-shape"), ctl, modes, 2, app.smart_shape);
+    if (next != app.smart_shape) { app.smart_shape = next; prefs_changed(); }
+}
+
 static void general_page(Rect c) {
+#ifdef __ANDROID__
+    // Keep this discoverable on the first General page even in split-screen.
+    smart_shape_setting(c);
+#endif
     static const char *every[] = {"Off", "1 min", "2 min", "5 min", "10 min"};
     static const int every_v[] = {0, 1, 2, 5, 10};
     Rect ctl = row(c, "Auto-save", "Saves documents that already have a file", 300);
@@ -437,6 +473,8 @@ static void general_page(Rect c) {
         if (!app.scrub_audio && !app.playing) audio_stop();
         prefs_changed();
     }
+#else
+    smart_shape_setting(c);
 #endif
 }
 
@@ -643,8 +681,7 @@ static void theme_page(Rect c) {
             char gone[48]; snprintf(gone, sizeof(gone), "%s", S.name);
             arrdel(S.user, k);
             snprintf(S.name, sizeof(S.name), "%s", BUILTIN[0].name);
-            save();
-            app_toast("Theme \xE2\x80\x9C%s\xE2\x80\x9D deleted", gone);
+            if (save()) app_toast("Theme \xE2\x80\x9C%s\xE2\x80\x9D deleted", gone);
         }
     }
     Rect reset = {c.x + c.w - 150, y, 150, 30};
@@ -803,22 +840,147 @@ static void layout_page(Rect c) {
 /* ── the window ── */
 
 #ifdef __ANDROID__
-static void touch_theme(Rect c) {
-    for (int i = 0; i < COUNT(BUILTIN); i++) {
-        const ThemePreset *p = &BUILTIN[i];
-        Rect b = rect(c.x, RY + 14, c.w, TOUCH_SETTING_H - 28);
-        bool on = matches(p);
-        if (ui_text_button(ui_idi("theme-touch", i), b, p->name, on)) apply(p);
-        for (int j = 0; j < 3; j++) {
-            V2 pos = v2(b.x + 19 + 17 * j, b.y + b.h / 2);
-            dl_circle(ui.dl, pos, 6, hex(p->rgb[j == 0 ? TC_BG : j == 1 ? TC_S4 : TC_AC]));
-            dl_circle_border(ui.dl, pos, 6, 1, C_LINE2);
-        }
-        RY += TOUCH_SETTING_H;
+enum { TOUCH_THEME_ROW = 48 };
+
+static void theme_begin_draft(const ThemePreset *p) {
+    if (p) TT.before = *p;
+    else {
+        char name[48] = "Custom";
+        for (int n = 2; find(name); ++n) snprintf(name, sizeof(name), "Custom %d", n);
+        current_as(&TT.before, name);
+    }
+    TT.draft = TT.before;
+    TT.existing = p != NULL;
+    TT.role_page = 0;
+    TT.view = TT_ROLES;
+}
+
+static void theme_swatch(V2 at, float radius, u32 rgb) {
+    dl_circle(ui.dl, at, radius, hex(rgb));
+    dl_circle_border(ui.dl, at, radius, 1, C_LINE2);
+}
+
+static bool theme_row(UiId id, Rect b, const char *label, float left, bool on) {
+    UiResp re = ui_interact(id, b);
+    dl_rrect(ui.dl, b, 7, on ? C_AC2 : re.held ? C_S4 : C_S2);
+    dl_push_clip(ui.dl, rect(b.x + left, b.y, b.w - left - 12, b.h));
+    font_draw_in(ui.dl, F_UI_MED, rect(b.x + left, b.y, b.w - left - 12, b.h), ALIGN_LEFT, label, C_TX);
+    dl_pop_clip(ui.dl);
+    return re.clicked;
+}
+
+static void theme_pager(Rect r, Rect body, int *page, int pages) {
+    if (pages <= 1) return;
+    Rect prev = cut_left(&r, 44), next = cut_right(&r, 44);
+    if (*page > 0 && android_button(ui_id("theme-previous"), prev, IC_STEP_BACK, false)) --*page;
+    if (*page + 1 < pages && android_button(ui_id("theme-next"), next, IC_STEP_FWD, false)) ++*page;
+    char label[32]; snprintf(label, sizeof(label), "%d / %d", *page + 1, pages);
+    font_draw_in(ui.dl, F_MONO, r, ALIGN_CENTER, label, C_TX2);
+    if (rect_has(body, ui.in.mouse) && ui.in.wheel_y)
+        *page = CLAMP(*page + (ui.in.wheel_y > 0 ? -1 : 1), 0, pages - 1);
+}
+
+static void touch_theme_browse(Rect body, Rect footer) {
+    int per = MAX(1, (int)body.h / TOUCH_THEME_ROW);
+    int themes = COUNT(BUILTIN) + (int)arrlen(S.user), pages = (themes + per - 1) / per;
+    if (TT.reveal >= 0) { TT.browse_page = TT.reveal / per; TT.reveal = -1; }
+    TT.browse_page = CLAMP(TT.browse_page, 0, pages - 1);
+    Rect create = cut_left(&footer, 112);
+    if (ui_text_button(ui_id("theme-new"), create, "+ New theme", true)) theme_begin_draft(NULL);
+    theme_pager(footer, body, &TT.browse_page, pages);
+    int first = TT.browse_page * per;
+    for (int i = first; i < MIN(first + per, themes); i++) {
+        const bool builtin = i < COUNT(BUILTIN);
+        const ThemePreset *p = builtin ? &BUILTIN[i] : &S.user[i - COUNT(BUILTIN)];
+        Rect row = rect(body.x, body.y + (i - first) * TOUCH_THEME_ROW, body.w, TOUCH_THEME_ROW);
+        bool edit = false;
+        if (!builtin) edit = android_button(ui_idi("theme-edit", i), cut_right(&row, 48), IC_PENCIL, false);
+        Rect b = rect_inset(row, 0, 3);
+        bool on = !strcmp(S.name, p->name) && matches(p);
+        if (theme_row(ui_idi("theme-touch", i), b, p->name, 66, on)) apply(p);
+        for (int j = 0; j < 3; j++)
+            theme_swatch(v2(b.x + 17 + 17 * j, b.y + b.h / 2), 6, p->rgb[j == 0 ? TC_BG : j == 1 ? TC_S1 : TC_AC]);
+        if (on) icon_draw(ui.dl, IC_CHECK, v2(b.x + b.w - 20, b.y + b.h / 2), ICON_M, false, C_AC);
+        if (edit) theme_begin_draft(p);
     }
 }
 
-static bool touch_settings_window(void) {
+static int theme_role_at(int i) {
+    // Surface the accent first; retain every original desktop color role.
+    return i == 0 ? TC_AC : i <= TC_AC ? i - 1 : i;
+}
+
+static void theme_use_role(int role) {
+    TT.role = role;
+    TT.h = 0;
+    color_to_hsv(hex(TT.draft.rgb[role]), &TT.h, &TT.s, &TT.v);
+    TT.view = TT_COLOR;
+}
+
+static void touch_theme_roles(Rect body, Rect footer) {
+    int per = MAX(1, (int)body.h / TOUCH_THEME_ROW);
+    int pages = (TC_COUNT + per - 1) / per;
+    TT.role_page = CLAMP(TT.role_page, 0, pages - 1);
+    if (TT.existing && android_button(ui_id("theme-delete"), cut_left(&footer, 44), IC_TRASH, false))
+        TT.view = TT_DELETE;
+    if (ui_text_button(ui_id("theme-save-draft"), cut_right(&footer, 80), "Save", true)) {
+        int i = upsert_theme(&TT.draft);
+        apply(&TT.draft);
+        if (save()) app_toast("Theme saved: %s", TT.draft.name);
+        TT.reveal = COUNT(BUILTIN) + i;
+        TT.view = TT_BROWSE;
+        return;
+    }
+    theme_pager(footer, body, &TT.role_page, pages);
+    int first = TT.role_page * per;
+    for (int i = first; i < MIN(first + per, TC_COUNT); i++) {
+        int role = theme_role_at(i);
+        Rect b = rect_inset(rect(body.x, body.y + (i - first) * TOUCH_THEME_ROW, body.w, TOUCH_THEME_ROW), 0, 3);
+        bool change = TT.before.rgb[role] != TT.draft.rgb[role];
+        if (theme_row(ui_idi("theme-role-touch", role), b, ROLES[role].label, 38, change)) theme_use_role(role);
+        theme_swatch(v2(b.x + 18, b.y + b.h / 2), 9, TT.draft.rgb[role]);
+        icon_draw(ui.dl, IC_CARET_RIGHT, v2(b.x + b.w - 19, b.y + b.h / 2), ICON_S, false, C_TX2);
+    }
+}
+
+static void touch_theme_color(Rect body, Rect footer) {
+    u32 *rgb = &TT.draft.rgb[TT.role];
+    Rect samples = cut_top(&body, 28);
+    float rad = MIN(110, MIN(body.w, body.h) / 2 - 5);
+    V2 center = v2(body.x + body.w / 2, body.y + body.h / 2);
+    if (ui_color_wheel(ui_id("theme-touch-wheel"), center, rad, rad * .79f, &TT.h, &TT.s, &TT.v))
+        *rgb = col_rgb(color_from_hsv(TT.h, TT.s, TT.v));
+    theme_swatch(v2(samples.x + 10, samples.y + 14), 9, TT.before.rgb[TT.role]);
+    font_draw_in(ui.dl, F_SMALL, rect(samples.x + 26, samples.y, 82, 28), ALIGN_LEFT, "Original", C_TX2);
+    char color[12]; snprintf(color, sizeof(color), "#%06X", *rgb);
+    theme_swatch(v2(samples.x + samples.w - 88, samples.y + 14), 9, *rgb);
+    font_draw_in(ui.dl, F_MONO, samples, ALIGN_RIGHT, color, C_TX);
+    if (ui_text_button(ui_id("theme-reset-color"), cut_left(&footer, 104), "Reset color", false)) {
+        *rgb = TT.before.rgb[TT.role];
+        theme_use_role(TT.role);
+    }
+    if (ui_text_button(ui_id("theme-done-color"), cut_right(&footer, 80), "Done", true))
+        TT.view = TT_ROLES;
+}
+
+static void touch_theme_delete(Rect body, Rect footer) {
+    bool active = !strcmp(S.name, TT.draft.name);
+    font_draw_in(ui.dl, F_H2, rect(body.x, body.y, body.w, 42), ALIGN_LEFT, "Delete custom theme?", C_TX);
+    font_draw_in(ui.dl, F_UI_MED, rect(body.x, body.y + 42, body.w, 28), ALIGN_LEFT, TT.draft.name, C_TX);
+    if (active) font_draw_in(ui.dl, F_UI, rect(body.x, body.y + 72, body.w, 28), ALIGN_LEFT, "Switches back to Graphite.", C_TX2);
+    if (ui_text_button(ui_id("theme-cancel-delete"), cut_left(&footer, 88), "Cancel", false)) TT.view = TT_ROLES;
+    if (ui_text_button(ui_id("theme-confirm-delete"), cut_right(&footer, 88), "Delete", true)) {
+        int k = user_index(TT.draft.name);
+        if (k >= 0) {
+            arrdel(S.user, k);
+            if (active) apply(&BUILTIN[0]);
+            if (save()) app_toast("Theme deleted: %s", TT.draft.name);
+        }
+        TT.view = TT_BROWSE;
+    }
+}
+
+static bool touch_settings_window(bool back) {
     static const int pages[] = {SET_GENERAL, SET_PERFORMANCE, SET_THEME};
     static const char *titles[] = {"General", "Performance", "Theme"};
     const float w = MIN(640, ui.w - 24), h = MIN(690, ui.h - 24);
@@ -827,7 +989,19 @@ static bool touch_settings_window(void) {
     dl_rrect(ui.dl, r, 12, C_S1);
     dl_rrect_border(ui.dl, r, 12, 1, C_LINE2);
     Rect head = cut_top(&r, 48);
-    bool close = android_button(ui_id("settings-close"), cut_left(&head, 48), IC_BACK, false);
+    bool close = android_button(ui_id("settings-close"), cut_left(&head, 48), IC_BACK, false) || back;
+    if (P.page == SET_THEME && TT.view != TT_BROWSE) {
+        if (close) { TT.view = TT.view == TT_ROLES ? TT_BROWSE : TT_ROLES; return false; }
+        const char *title = TT.view == TT_COLOR ? ROLES[TT.role].label : TT.draft.name;
+        font_draw_in(ui.dl, F_TITLE, head, ALIGN_LEFT, title, C_TX);
+        Rect footer = rect_inset(cut_bottom(&r, 48), 12, 2);
+        Rect body = rect_inset(r, 16, 8);
+        if (TT.view == TT_ROLES) touch_theme_roles(body, footer);
+        else if (TT.view == TT_COLOR) touch_theme_color(body, footer);
+        else touch_theme_delete(body, footer);
+        return false;
+    }
+    if (close) return true;
     font_draw_in(ui.dl, F_TITLE, head, ALIGN_LEFT, "Settings", C_TX);
     Rect tabs = rect_inset(cut_top(&r, 44), 12, 0);
     int selection = pick(pages, COUNT(pages), P.page);
@@ -836,6 +1010,7 @@ static bool touch_settings_window(void) {
 
     Rect nav = rect_inset(cut_bottom(&r, 48), 12, 2);
     Rect body = rect_inset(r, 16, 8);
+    if (P.page == SET_THEME) { touch_theme_browse(body, nav); return false; }
     int rows = MAX(1, (int)floorf(body.h / TOUCH_SETTING_H));
     // Lay out only whole rows to keep every control fully tappable in split screen.
     body.h = rows * TOUCH_SETTING_H;
@@ -843,8 +1018,7 @@ static bool touch_settings_window(void) {
     const float start = RY;
     dl_push_clip(ui.dl, body);
     if (P.page == SET_GENERAL) general_page(body);
-    else if (P.page == SET_PERFORMANCE) perf_page(body);
-    else touch_theme(body);
+    else perf_page(body);
     dl_pop_clip(ui.dl);
 
     int total_rows = (int)((RY - start) / TOUCH_SETTING_H);
@@ -859,19 +1033,19 @@ static bool touch_settings_window(void) {
         if (rect_has(body, ui.in.mouse) && ui.in.wheel_y != 0)
             P.touch_page = CLAMP(P.touch_page + (ui.in.wheel_y > 0 ? -1 : 1), 0, page_count - 1);
     }
-    return close;
+    return false;
 }
 #endif
 
 void settings_window(void) {
     if (!app.settings) return;
-    // Esc first leaves a text field, a preset name or a key capture; only a later Esc closes the window
-    bool esc_closes = ui.in.key_pressed[SAPP_KEYCODE_ESCAPE] && !ui.focus && !ui.popup && !S.naming && !LY.naming && P.cap_act < 0;
     ui_overlay(true);
 #ifdef __ANDROID__
     ui.modal = true;
-    bool close = touch_settings_window();
+    bool close = touch_settings_window(ui.in.key_pressed[SAPP_KEYCODE_ESCAPE]);
 #else
+    // First Esc leaves a desktop text field, preset name or key capture.
+    bool esc_closes = ui.in.key_pressed[SAPP_KEYCODE_ESCAPE] && !ui.focus && !ui.popup && !S.naming && !LY.naming && P.cap_act < 0;
     const float W = 900, NAV = 200;
     float H = MIN(690, ui.h - 24);
     Rect r = {roundf((ui.w - W) / 2), roundf(MAX(12, (ui.h - H) / 2)), W, H};
@@ -914,6 +1088,7 @@ void settings_window(void) {
     default: theme_page(c); break;
     }
     dl_pop_clip(ui.dl);
+    close |= esc_closes;
 #endif
     ui_overlay(false);
 
@@ -921,7 +1096,7 @@ void settings_window(void) {
         if (S.dirty) save();
         if (P.prefs_dirty) prefs_save();
     }
-    if (close || esc_closes) {
+    if (close) {
         if (S.dirty) save();
         if (P.prefs_dirty) prefs_save();
         app.settings = false;
