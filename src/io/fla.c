@@ -129,6 +129,7 @@ typedef struct {
     NameMap *names;     // XFL: library name -> symbol id
     NameMap *images;    // XFL: library name -> bitmap id
     struct { u32 ref; int sym; } *refs;   // binary: Flash symbol number -> id
+    struct { u16 ref; int id; } *bin_images; // binary: Flash media number -> bitmap id
     int instances, shapes;
 } Ctx;
 
@@ -186,7 +187,7 @@ static Mat rmatrix(Rd *r) {
 }
 static Color rcolor(Rd *r) { u32 v = r32(r); return rgba(v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >> 24) & 255); }
 
-enum { PO_PAGE, PO_LAYER, PO_FRAME, PO_SHAPE, PO_SYMBOL };
+enum { PO_PAGE, PO_LAYER, PO_FRAME, PO_SHAPE, PO_SYMBOL, PO_BITMAP };
 typedef struct PObj PObj;
 struct PObj {
     int kind;
@@ -414,9 +415,19 @@ static PObj *read_object(Ar *a) {
     } else if (!strcmp(cls, "CPicFrame")) { o->kind = PO_FRAME; base(a, o); shape_tail(a, o); frame_tail(a, o); }
     else if (!strcmp(cls, "CPicShape")) { o->kind = PO_SHAPE; base(a, o); shape_tail(a, o); }
     else if (!strcmp(cls, "CPicSymbol") || !strcmp(cls, "CPicSprite") || !strcmp(cls, "CPicButton")) { o->kind = PO_SYMBOL; symbol_obj(a, o); }
-    else {
-        if (!strcmp(cls, "CPicBitmap")) warn(a->c, "Bitmaps are not imported yet");
-        else warn(a->c, "Some objects of an unknown kind were skipped");
+    else if (!strcmp(cls, "CPicBitmap")) {
+        o->kind = PO_BITMAP;
+        base(a, o);
+        int schema = r8(r);
+        o->m = rmatrix(r);
+        // Revision zero has an inline raster; recent objects may carry an extension.
+        if (schema == 1 || schema == 2) {
+            o->ref = r16(r);
+            if (schema == 2 && r8(r)) r->bad = true;
+        } else r->bad = true;
+        if (r->bad) warn(a->c, "An unsupported legacy bitmap instance was skipped");
+    } else {
+        warn(a->c, "Some objects of an unknown kind were skipped");
         r->bad = true;
         return NULL;
     }
@@ -440,6 +451,13 @@ static void bin_elements(Ctx *c, PObj *s, Item **out, int depth) {
                        .loop = k->loop == 1 ? LOOP_ONCE : k->loop == 2 ? LOOP_SINGLE : LOOP_LOOP};
             arrput(*out, it);
             c->instances++;
+        } else if (k->kind == PO_BITMAP) {
+            int id = 0;
+            for (ptrdiff_t j = 0; j < arrlen(c->bin_images); j++)
+                if (c->bin_images[j].ref == k->ref) { id = c->bin_images[j].id; break; }
+            if (!id) { warn(c, "A legacy bitmap refers to a missing library item"); continue; }
+            Item it = {.kind = IT_BITMAP, .sym = id, .m = k->m, .alpha = 1};
+            arrput(*out, it);
         } else if (k->kind == PO_SHAPE) bin_elements(c, k, out, depth + 1);
     }
 }
@@ -495,6 +513,67 @@ typedef struct { char stream[128]; char name[128]; u32 id; int type; size_t at; 
 
 #include "io/cfb.inc"
 
+static int dat_bitmap(const char *name, const u8 *b, size_t n, bool smooth);
+
+// Read the smoothing flag from Flash 8–CS4 library metadata. If the optional
+// metadata layout is unknown, fall back to unfiltered sampling (safe for pixel art).
+static bool bin_media_smoothing(Rd r) {
+    char unused[1];
+    rstring(&r, unused, sizeof(unused)); // original file path, not read from disk
+    r32(&r); // original file timestamp
+    if (r32(&r) != 6) return false;
+    for (int i = 0; i < 2; i++) if (r32(&r)) rskip(&r, 8); // folder and item
+    r32(&r); // attributes
+    if (r8(&r) != 7) return false;
+    r32(&r); // linkage mode
+    for (int i = 0; i < 3; i++) rstring(&r, unused, sizeof(unused));
+    r8(&r); // linkage flags
+    if (r32(&r) != 2) return false; // linked-source record
+    for (int i = 0; i < 2; i++) rstring(&r, unused, sizeof(unused));
+    rskip(&r, 8); // last change and automatic-update flag
+    if (r32(&r)) rskip(&r, 8); // linked item
+    r8(&r); // import type
+    rstring(&r, unused, sizeof(unused)); // base class
+    if (r8(&r)) return false; // persistent data extension
+    r32(&r); // imported platform
+    int revision = r8(&r);
+    if (revision != 3 && revision != 4) return false;
+    rskip(&r, 2); // compression and JPEG quality
+    return r8(&r) == 1 && !r.bad;
+}
+
+// A media record names its compound stream ("Media N" or CS4's "M N timestamp"),
+// followed by the library name and the u16 reference used in CPicBitmap objects.
+// Read embedded images only, never the source path or any script.
+static void bin_media(Ctx *c, Cfb *cf, const u8 *contents, size_t n) {
+    for (int i = 0; i < cf->npaths; i++) {
+        const char *path = cf->paths[i].name;
+        if (strncmp(path, "M ", 2) && strncmp(path, "Media ", 6)) continue;
+        size_t len = strlen(path), keylen = 1 + len * 2;
+        u8 key[257] = {0};
+        key[0] = (u8)len;
+        for (size_t j = 0; j < len; j++) key[1 + j * 2] = (u8)path[j];
+        const u8 *p = contents;
+        for (; (size_t)(p - contents) + keylen <= n; p++)
+            if (!memcmp(p, key, keylen)) break;
+        if ((size_t)(p - contents) + keylen > n) continue;
+        Rd r = {contents, n, (size_t)(p - contents) + keylen, false};
+        char name[256];
+        rstring(&r, name, sizeof(name));
+        u16 ref = r16(&r);
+        if (!ref || r.bad) continue;
+        size_t size = 0;
+        u8 *payload = cfb_stream(cf, path, &size);
+        if (!payload) continue;
+        const char *slash = strrchr(name, '/');
+        int id = dat_bitmap(slash ? slash + 1 : name, payload, size, bin_media_smoothing(r));
+        free(payload);
+        if (!id) continue;  // the media table also contains audio and video
+        doc_add_bitmap(c->d, id);
+        arrput(c->bin_images, ((typeof(*c->bin_images)){ref, id}));
+    }
+}
+
 static Doc *import_binary(const u8 *data, size_t n, char *err, int cap) {
     Cfb cf;
     if (!cfb_open(&cf, data, n)) { snprintf(err, cap, "This FLA's container is damaged"); return NULL; }
@@ -549,6 +628,7 @@ static Doc *import_binary(const u8 *data, size_t n, char *err, int cap) {
         arrput(d->symbols, s);
         arrput(c.refs, ((typeof(*c.refs)){pages[i].id, s.id}));
     }
+    bin_media(&c, &cf, contents, clen);
     bool scene_done = false;
     for (int pass = 0; pass < 2; pass++)
         for (ptrdiff_t i = 0; i < arrlen(pages); i++) {
@@ -572,7 +652,7 @@ static Doc *import_binary(const u8 *data, size_t n, char *err, int cap) {
             arrfree(a.all); arrfree(a.tab);
             free(sd);
         }
-    arrfree(pages); free(contents); cfb_close(&cf);
+    arrfree(c.bin_images); arrfree(pages); free(contents); cfb_close(&cf);
     if (!scene_done) { doc_free(d); arrfree(c.refs); snprintf(err, cap, "The document has no scenes"); return NULL; }
     for (ptrdiff_t i = 0; i < arrlen(d->symbols); i++) if (!arrlen(d->symbols[i].tl.layers)) { Layer l = new_layer(&c, "Layer 1", LT_VECTOR); Key k = {.f = 1, .d = doc_new_drawing(d)}; arrput(l.keys, k); l.len = 1; arrput(d->symbols[i].tl.layers, l); d->symbols[i].tl.len = 1; d->symbols[i].tl.frame = 1; }
     if (!arrlen(d->scene.layers)) { Layer l = new_layer(&c, "Layer 1", LT_VECTOR); Key k = {.f = 1, .d = doc_new_drawing(d)}; arrput(l.keys, k); l.len = 1; arrput(d->scene.layers, l); }

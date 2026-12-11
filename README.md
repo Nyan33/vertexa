@@ -170,8 +170,11 @@ Working:
   playback on the sound's clock; timeline: Ctrl / Shift selection of frames and layers, dragging frames,
   layers into folders, scroll bars; splash and start screen with recent animations.
 
+Binary (pre-CS5) FLA import includes placed library bitmaps, including the lossless images in Flash CS4 files.
+Legacy bitmap fills, embedded bitmap extensions and inline rasters are not yet imported.
+
 Not yet: pen and text tools, bones, editing gradients (FLA gradients are drawn), bevel and gradient filters,
-bitmaps of binary (pre-CS5) FLA files, texture brushes, audio scrubbing.
+texture brushes, audio scrubbing.
 
 ## License
 

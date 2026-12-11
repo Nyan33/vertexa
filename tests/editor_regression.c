@@ -9,6 +9,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb/stb_image_write.h"
 #include "app/app.h"
+#include "legacy_fla_fixture.h"
 
 static void test_timeline_timing(void) {
     History h = {0};
@@ -48,6 +49,31 @@ static void test_xfl_import(void) {
     }
 }
 
+static void test_binary_fla_bitmap(void) {
+    const char *path = "vertexa-test-generated-bitmap.fla";
+    fx_write_bitmap_fla(path);
+    char warning[200] = {0};
+    Doc *d = import_xfl(path, warning, sizeof(warning));
+    assert(!remove(path));
+    assert(d && !warning[0] && d->scene.len == 12);
+    assert(arrlen(d->bitmaps) == 1 && arrlen(d->scene.layers) == 1);
+    Layer *l = d->scene.layers;
+    assert(!strcmp(l->name, "Pixels") && arrlen(l->keys) == 2 && l->keys[1].f == 6);
+    Bitmap *bm = bitmap_get(d->bitmaps[0]);
+    assert(bm && bm->w == 2 && bm->h == 1 && bm->smooth && !strcmp(bm->name, "Tiny pixels"));
+    const u8 rgba[] = {64, 32, 16, 128, 31, 92, 207, 255};
+    assert(!memcmp(bm->px, rgba, sizeof(rgba)));
+    for (int i = 0; i < 2; i++) {
+        assert(l->keys[i].d >= 0);
+        Drawing *dr = &d->drawings[l->keys[i].d];
+        assert(arrlen(dr->items) == 1);
+        Item *it = dr->items;
+        assert(it->kind == IT_BITMAP && it->sym == bm->id);
+        assert(it->m.a == 1 && it->m.d == 1 && it->m.tx == 2 && it->m.ty == 3 + i);
+    }
+    doc_free(d);
+}
+
 static void test_gradient(void) {
     Item it = {.kind = IT_FILL, .color = hex(0), .bx0 = 10, .by0 = 20, .bx1 = 110, .by1 = 70};
     fill_set_gradient(&it, GR_LINEAR, hex(0xffffff));
@@ -71,6 +97,8 @@ int main(void) {
     puts("PASS: timeline edits mark dirty and undo/redo as one gesture");
     test_gradient();
     puts("PASS: gradient defaults, sampling, stop edits and type change");
+    test_binary_fla_bitmap();
+    puts("PASS: binary FLA bitmap pixels, transform, library reuse and key span");
     test_xfl_import();
     puts("PASS: XFL opens by bare and relative path and reports skipped audio");
     return 0;
