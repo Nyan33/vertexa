@@ -3,7 +3,7 @@
 #include "base.h"
 #include <stdio.h>
 
-typedef struct { float x, y, pressure, tilt; bool eraser; } PenSample;   // x, y in logical px
+typedef struct { float x, y, pressure, tilt; bool eraser, touch; } PenSample;   // x, y in logical px; touch is a fingertip, not a stylus
 
 void plat_init(float dpi_scale, bool maximize);
 void plat_set_scale(float dpi_scale);

@@ -251,12 +251,12 @@ SmartFit smart_recognize(const V2 *p,int n,float unit) {
 void smart_begin(SmartShape *s,bool enabled,float unit,double now) {
     s->enabled=enabled&&unit>0&&isfinite(unit);
     s->attempted=false;s->count=0;s->fit.kind=SMART_NONE;
-    s->unit=unit;s->spacing=2.15f*unit;s->moved_at=now;
+    s->unit=unit;s->spacing=s->hold_slop=2.15f*unit;s->moved_at=now;
 }
 
 void smart_sample(SmartShape *s,V2 p,double now) {
     if(!s->enabled||!isfinite(p.x)||!isfinite(p.y)) return;
-    if(s->count&&length(sub(p,s->anchor))<2.15f*s->unit) return; // quiet sensor jitter
+    if(s->count&&length(sub(p,s->anchor))<s->hold_slop) return; // quiet sensor jitter
     s->anchor=p;s->moved_at=now;s->attempted=false;s->fit.kind=SMART_NONE;
     if(s->count==SMART_TRACE_CAP) {
         for(int j=1;j<s->count/2;j++) s->trace[j]=s->trace[j*2];

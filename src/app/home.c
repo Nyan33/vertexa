@@ -22,7 +22,6 @@ static struct {
     float scroll;
     int menu;   // recent item with its menu open
 #ifdef __ANDROID__
-    int page;
     char pending_open[512];
 #endif
 } H = {.cw = "1280", .ch = "720", .cfps = "24"};
@@ -87,7 +86,7 @@ static void load_list(void) {
 
 void recent_add(const char *path) {
 #ifdef __ANDROID__
-    H.page = 0;
+    H.scroll = 0;
 #endif
     if (!H.loaded) { load_list(); H.loaded = true; }
     for (ptrdiff_t i = arrlen(H.items) - 1; i >= 0; i--) if (!_stricmp(H.items[i].path, path)) { free_thumb(&H.items[i]); arrdel(H.items, i); }
@@ -364,16 +363,10 @@ void home_frame(Rect r) {
     int cols = MAX(1, (int)((area.w + GAP) / 146));
     float CW = (area.w + GAP) / cols - GAP;
     float TH = clampf(CW * .5625f, 36, MAX(36, area.h - 58)), CH = TH + 58;
-    int rows = MAX(1, (int)((area.h + GAP) / (CH + GAP)));
-    int per_page = rows * cols, pages = ((int)arrlen(H.items) + per_page - 1) / per_page;
-    int page = H.page;
-    if (pages > 1) {
-        float x = area.x + area.w - 84;
-        if (ui_text_button(ui_id("recent-prev"), rect(x, ry - 5, 40, 42), "←", false)) page--;
-        if (ui_text_button(ui_id("recent-next"), rect(x + 42, ry - 5, 40, 42), "→", false)) page++;
-    }
-    H.page = page = CLAMP(page, 0, pages - 1);
-    H.scroll = page * rows * (CH + GAP);
+    int rows = ((int)arrlen(H.items) + cols - 1) / cols;
+    float content = rows * (CH + GAP) - GAP;
+    android_scroll(area, content, &H.scroll, 60, false);
+    dl_push_clip(ui.dl, area);
 #else
     const float CW = 248, TH = 140, CH = TH + 58, GAP = 20;
     int cols = MAX(1, (int)((area.w + GAP) / (CW + GAP)));
@@ -381,13 +374,10 @@ void home_frame(Rect r) {
     float content = rows * (CH + GAP);
     if (rect_has(area, ui.in.mouse) && ui_mouse_free() && ui.in.wheel_y) H.scroll -= ui.in.wheel_y * 60;
     H.scroll = clampf(H.scroll, 0, MAX(0, content - area.h));
-#endif
     dl_push_clip(ui.dl, rect(area.x - 6, area.y - 6, area.w + 12, area.h + 12));
+#endif
     int open = -1, remove = -1;
     for (int i = 0; i < (int)arrlen(H.items); i++) {
-#ifdef __ANDROID__
-        if (i / per_page != page) continue;
-#endif
         Recent *it = &H.items[i];
         Rect card = {area.x + (i % cols) * (CW + GAP), area.y + (i / cols) * (CH + GAP) - H.scroll, CW, CH};
         if (card.y + card.h < area.y - 6 || card.y > area.y + area.h + 6) continue;
@@ -426,6 +416,9 @@ void home_frame(Rect r) {
         if (re.right) { H.menu = i; ui_open_popup(ui_id("recent-menu"), rect(ui.in.mouse.x, ui.in.mouse.y, 1, 1)); }
     }
     dl_pop_clip(ui.dl);
+#ifdef __ANDROID__
+    android_scrollbar(area, content, H.scroll);
+#endif
     if (ui_popup_begin(ui_id("recent-menu"), rect(ui.popup_anchor.x, ui.popup_anchor.y, 220, 10 + 28 * 3 + 9))) {
         Recent *it = H.menu >= 0 && H.menu < arrlen(H.items) ? &H.items[H.menu] : NULL;
         if (ui_menu_item("Open", NULL, it && !it->missing, false)) open = H.menu;

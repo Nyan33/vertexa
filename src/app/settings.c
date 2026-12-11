@@ -9,6 +9,7 @@
 #ifdef __ANDROID__
 #include "app/android_workspace.h"
 #include "audio/audio.h"
+#include <assert.h>
 #endif
 #include "platform/platform.h"
 #include "sokol/sokol_app.h"
@@ -47,7 +48,8 @@ static struct {
 #ifdef __ANDROID__
 enum { TT_BROWSE, TT_ROLES, TT_COLOR, TT_DELETE };
 static struct {
-    int view, browse_page, role_page, reveal, role;
+    int view, reveal, role;
+    float browse_scroll, role_scroll;
     bool existing;
     ThemePreset before, draft;
     float h, s, v;
@@ -276,7 +278,7 @@ static void lsave_profile(char *name) {
 static struct {
     int page;
 #ifdef __ANDROID__
-    int touch_page;
+    float touch_scroll[SET_COUNT];
 #endif
     bool prefs_dirty;
     int cap_act, cap_slot;        // Keyboard: binding waiting for keys (-1: none)
@@ -355,9 +357,9 @@ void settings_open(int page) {
     P.page = CLAMP(page, 0, SET_COUNT - 1);
 #ifdef __ANDROID__
     if (P.page != SET_PERFORMANCE && P.page != SET_THEME) P.page = SET_GENERAL;
-    P.touch_page = 0;
+    memset(P.touch_scroll, 0, sizeof(P.touch_scroll));
     TT.view = TT_BROWSE;
-    TT.browse_page = 0;
+    TT.browse_scroll = 0;
     TT.reveal = -1;
 #endif
 }
@@ -411,7 +413,7 @@ static void smart_shape_setting(Rect c) {
 
 static void general_page(Rect c) {
 #ifdef __ANDROID__
-    // Keep this discoverable on the first General page even in split-screen.
+    // Keep this at the top of General even in split-screen.
     smart_shape_setting(c);
 #endif
     static const char *every[] = {"Off", "1 min", "2 min", "5 min", "10 min"};
@@ -851,7 +853,7 @@ static void theme_begin_draft(const ThemePreset *p) {
     }
     TT.draft = TT.before;
     TT.existing = p != NULL;
-    TT.role_page = 0;
+    TT.role_scroll = 0;
     TT.view = TT_ROLES;
 }
 
@@ -869,30 +871,29 @@ static bool theme_row(UiId id, Rect b, const char *label, float left, bool on) {
     return re.clicked;
 }
 
-static void theme_pager(Rect r, Rect body, int *page, int pages) {
-    if (pages <= 1) return;
-    Rect prev = cut_left(&r, 44), next = cut_right(&r, 44);
-    if (*page > 0 && android_button(ui_id("theme-previous"), prev, IC_STEP_BACK, false)) --*page;
-    if (*page + 1 < pages && android_button(ui_id("theme-next"), next, IC_STEP_FWD, false)) ++*page;
-    char label[32]; snprintf(label, sizeof(label), "%d / %d", *page + 1, pages);
-    font_draw_in(ui.dl, F_MONO, r, ALIGN_CENTER, label, C_TX2);
-    if (rect_has(body, ui.in.mouse) && ui.in.wheel_y)
-        *page = CLAMP(*page + (ui.in.wheel_y > 0 ? -1 : 1), 0, pages - 1);
+static void theme_reveal(Rect body, int themes) {
+    if (TT.reveal >= 0) {
+        float top = TT.reveal * TOUCH_THEME_ROW, bottom = top + TOUCH_THEME_ROW;
+        if (top < TT.browse_scroll) TT.browse_scroll = top;
+        if (bottom > TT.browse_scroll + body.h) TT.browse_scroll = bottom - body.h;
+        TT.reveal = -1;
+    }
+    TT.browse_scroll = CLAMP(TT.browse_scroll, 0, MAX(0, themes * TOUCH_THEME_ROW - body.h));
 }
 
 static void touch_theme_browse(Rect body, Rect footer) {
-    int per = MAX(1, (int)body.h / TOUCH_THEME_ROW);
-    int themes = COUNT(BUILTIN) + (int)arrlen(S.user), pages = (themes + per - 1) / per;
-    if (TT.reveal >= 0) { TT.browse_page = TT.reveal / per; TT.reveal = -1; }
-    TT.browse_page = CLAMP(TT.browse_page, 0, pages - 1);
+    int themes = COUNT(BUILTIN) + (int)arrlen(S.user);
+    theme_reveal(body, themes);
     Rect create = cut_left(&footer, 112);
     if (ui_text_button(ui_id("theme-new"), create, "+ New theme", true)) theme_begin_draft(NULL);
-    theme_pager(footer, body, &TT.browse_page, pages);
-    int first = TT.browse_page * per;
-    for (int i = first; i < MIN(first + per, themes); i++) {
+    dl_push_clip(ui.dl, body);
+    int first = (int)(TT.browse_scroll / TOUCH_THEME_ROW);
+    for (int i = first; i < themes; i++) {
+        float y = body.y + i * TOUCH_THEME_ROW - TT.browse_scroll;
+        if (y >= body.y + body.h) break;
         const bool builtin = i < COUNT(BUILTIN);
         const ThemePreset *p = builtin ? &BUILTIN[i] : &S.user[i - COUNT(BUILTIN)];
-        Rect row = rect(body.x, body.y + (i - first) * TOUCH_THEME_ROW, body.w, TOUCH_THEME_ROW);
+        Rect row = rect(body.x, y, body.w, TOUCH_THEME_ROW);
         bool edit = false;
         if (!builtin) edit = android_button(ui_idi("theme-edit", i), cut_right(&row, 48), IC_PENCIL, false);
         Rect b = rect_inset(row, 0, 3);
@@ -903,6 +904,8 @@ static void touch_theme_browse(Rect body, Rect footer) {
         if (on) icon_draw(ui.dl, IC_CHECK, v2(b.x + b.w - 20, b.y + b.h / 2), ICON_M, false, C_AC);
         if (edit) theme_begin_draft(p);
     }
+    dl_pop_clip(ui.dl);
+    android_scrollbar(body, themes * TOUCH_THEME_ROW, TT.browse_scroll);
 }
 
 static int theme_role_at(int i) {
@@ -918,9 +921,6 @@ static void theme_use_role(int role) {
 }
 
 static void touch_theme_roles(Rect body, Rect footer) {
-    int per = MAX(1, (int)body.h / TOUCH_THEME_ROW);
-    int pages = (TC_COUNT + per - 1) / per;
-    TT.role_page = CLAMP(TT.role_page, 0, pages - 1);
     if (TT.existing && android_button(ui_id("theme-delete"), cut_left(&footer, 44), IC_TRASH, false))
         TT.view = TT_DELETE;
     if (ui_text_button(ui_id("theme-save-draft"), cut_right(&footer, 80), "Save", true)) {
@@ -931,16 +931,20 @@ static void touch_theme_roles(Rect body, Rect footer) {
         TT.view = TT_BROWSE;
         return;
     }
-    theme_pager(footer, body, &TT.role_page, pages);
-    int first = TT.role_page * per;
-    for (int i = first; i < MIN(first + per, TC_COUNT); i++) {
+    dl_push_clip(ui.dl, body);
+    int first = (int)(TT.role_scroll / TOUCH_THEME_ROW);
+    for (int i = first; i < TC_COUNT; i++) {
+        float y = body.y + i * TOUCH_THEME_ROW - TT.role_scroll;
+        if (y >= body.y + body.h) break;
         int role = theme_role_at(i);
-        Rect b = rect_inset(rect(body.x, body.y + (i - first) * TOUCH_THEME_ROW, body.w, TOUCH_THEME_ROW), 0, 3);
+        Rect b = rect_inset(rect(body.x, y, body.w, TOUCH_THEME_ROW), 0, 3);
         bool change = TT.before.rgb[role] != TT.draft.rgb[role];
         if (theme_row(ui_idi("theme-role-touch", role), b, ROLES[role].label, 38, change)) theme_use_role(role);
         theme_swatch(v2(b.x + 18, b.y + b.h / 2), 9, TT.draft.rgb[role]);
         icon_draw(ui.dl, IC_CARET_RIGHT, v2(b.x + b.w - 19, b.y + b.h / 2), ICON_S, false, C_TX2);
     }
+    dl_pop_clip(ui.dl);
+    android_scrollbar(body, TC_COUNT * TOUCH_THEME_ROW, TT.role_scroll);
 }
 
 static void touch_theme_color(Rect body, Rect footer) {
@@ -988,6 +992,26 @@ static bool touch_settings_window(bool back) {
     dl_rect(ui.dl, rect(0, 0, ui.w, ui.h), hexa(0x000000, 0x80));
     dl_rrect(ui.dl, r, 12, C_S1);
     dl_rrect_border(ui.dl, r, 12, 1, C_LINE2);
+    // Route the active list before any fixed header/footer button can see input.
+    enum { GENERAL_ROWS = 7, PERF_ROWS = 4 };
+    Rect list = r;
+    cut_top(&list, 48);
+    if (P.page == SET_THEME) {
+        cut_bottom(&list, 48);
+        if (TT.view == TT_BROWSE) {
+            cut_top(&list, 44);
+            int themes = COUNT(BUILTIN) + (int)arrlen(S.user);
+            list = rect_inset(list, 16, 8);
+            theme_reveal(list, themes);
+            android_scroll(list, themes * TOUCH_THEME_ROW, &TT.browse_scroll, 42, false);
+        } else if (TT.view == TT_ROLES)
+            android_scroll(rect_inset(list, 16, 8), TC_COUNT * TOUCH_THEME_ROW, &TT.role_scroll, 42, false);
+    } else {
+        cut_top(&list, 44);
+        android_scroll(rect_inset(list, 16, 8),
+                        (P.page == SET_GENERAL ? GENERAL_ROWS : PERF_ROWS) * TOUCH_SETTING_H,
+                        &P.touch_scroll[P.page], 42, false);
+    }
     Rect head = cut_top(&r, 48);
     bool close = android_button(ui_id("settings-close"), cut_left(&head, 48), IC_BACK, false) || back;
     if (P.page == SET_THEME && TT.view != TT_BROWSE) {
@@ -1006,33 +1030,27 @@ static bool touch_settings_window(bool back) {
     Rect tabs = rect_inset(cut_top(&r, 44), 12, 0);
     int selection = pick(pages, COUNT(pages), P.page);
     int next = ui_segmented(ui_id("touch-settings-tab"), tabs, titles, COUNT(pages), selection);
-    if (next != selection) { P.page = pages[next]; P.touch_page = 0; }
+    if (next != selection) P.page = pages[next];
 
-    Rect nav = rect_inset(cut_bottom(&r, 48), 12, 2);
-    Rect body = rect_inset(r, 16, 8);
-    if (P.page == SET_THEME) { touch_theme_browse(body, nav); return false; }
-    int rows = MAX(1, (int)floorf(body.h / TOUCH_SETTING_H));
-    // Lay out only whole rows to keep every control fully tappable in split screen.
-    body.h = rows * TOUCH_SETTING_H;
-    RY = body.y - rows * P.touch_page * TOUCH_SETTING_H;
-    const float start = RY;
-    dl_push_clip(ui.dl, body);
-    if (P.page == SET_GENERAL) general_page(body);
-    else perf_page(body);
-    dl_pop_clip(ui.dl);
-
-    int total_rows = (int)((RY - start) / TOUCH_SETTING_H);
-    int page_count = MAX(1, (total_rows + rows - 1) / rows);
-    P.touch_page = CLAMP(P.touch_page, 0, page_count - 1);
-    if (page_count > 1) {
-        Rect prev = cut_left(&nav, 90), more = cut_right(&nav, 90);
-        char label[32]; snprintf(label, sizeof(label), "%d / %d", P.touch_page + 1, page_count);
-        font_draw_in(ui.dl, F_MONO, nav, ALIGN_CENTER, label, C_TX2);
-        if (P.touch_page > 0 && ui_text_button(ui_id("touch-pref-prev"), prev, "Previous", true)) P.touch_page--;
-        if (P.touch_page + 1 < page_count && ui_text_button(ui_id("touch-pref-next"), more, "Next", true)) P.touch_page++;
-        if (rect_has(body, ui.in.mouse) && ui.in.wheel_y != 0)
-            P.touch_page = CLAMP(P.touch_page + (ui.in.wheel_y > 0 ? -1 : 1), 0, page_count - 1);
+    if (P.page == SET_THEME) {
+        Rect footer = rect_inset(cut_bottom(&r, 48), 12, 2);
+        touch_theme_browse(rect_inset(r, 16, 8), footer);
+        return false;
     }
+    Rect body = rect_inset(r, 16, 8);
+    void (*draw_page)(Rect) = P.page == SET_GENERAL ? general_page : perf_page;
+    const int rows = P.page == SET_GENERAL ? GENERAL_ROWS : PERF_ROWS;
+    float *offset = &P.touch_scroll[P.page];
+    RY = body.y - *offset;
+#ifndef NDEBUG
+    const float start = RY;
+#endif
+    dl_push_clip(ui.dl, body);
+    draw_page(body);
+    dl_pop_clip(ui.dl);
+    // The list extent follows the rows rendered by the desktop-shared panel.
+    assert(fabsf((RY - start) - rows * TOUCH_SETTING_H) < .01f);
+    android_scrollbar(body, rows * TOUCH_SETTING_H, *offset);
     return false;
 }
 #endif

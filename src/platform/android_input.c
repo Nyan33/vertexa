@@ -57,7 +57,10 @@ static PenSample sample(const AInputEvent *e,int i,int h,bool lifting) {
     T.force=fminf(force,1);
     float tilt=T.pen?axis(e,i,h,AMOTION_EVENT_AXIS_TILT)*(180.0f/VX_PI):0;
     float s=vx_android_ui_scale();
-    return (PenSample){x_at(e,i,h)/s,y_at(e,i,h)/s,T.force,tilt,eraser};
+    return (PenSample){
+        .x=x_at(e,i,h)/s, .y=y_at(e,i,h)/s, .pressure=T.force, .tilt=tilt, .eraser=eraser,
+        .touch=AMotionEvent_getToolType(e,i)==AMOTION_EVENT_TOOL_TYPE_FINGER,
+    };
 }
 static void cancel_primary(void) {
     if(T.native)vx_android_drop_pen();

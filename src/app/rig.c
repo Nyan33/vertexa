@@ -1,4 +1,7 @@
 #include "app/app.h"
+#ifdef __ANDROID__
+#include "app/android_workspace.h"
+#endif
 #include "geom/geom.h"
 #include "render/scene.h"
 #include "sokol/sokol_app.h"
@@ -304,7 +307,11 @@ void rig_panel(Rect r) {
     sync_doc(d);
     if (app.rig_mode == RIG_WARP) { warp_panel(r); return; }
     V2 mouse = ui.in.mouse;
+#ifdef __ANDROID__
+    android_scroll(r, G.content, &G.scroll, 35, false);
+#else
     if (rect_has(r, mouse) && ui_mouse_free() && ui.in.wheel_y) G.scroll -= ui.in.wheel_y * 35;
+#endif
     G.scroll = clampf(G.scroll, 0, MAX(0, G.content - r.h));
     if (!ui.popup && !rect_has(r, mouse)) ui.in.mouse = v2(-1e6f, -1e6f);
     dl_push_clip(ui.dl, r);
@@ -597,7 +604,13 @@ static void warp_panel(Rect r) {
     Layer *l=doc_active(d);
     Warp *w=l ? warp_find(d,l->id) : NULL;
     int frame=d->scene.frame;
-    float x=r.x+12, y=r.y+12, width=r.w-24;
+    float scroll = 0;
+#ifdef __ANDROID__
+    static float warp_scroll, content;
+    android_scroll(r, content, &warp_scroll, 35, false);
+    scroll = warp_scroll;
+#endif
+    float x=r.x+12, y=r.y+12-scroll, width=r.w-24;
     V2 mouse=ui.in.mouse;
     if (!rect_has(r,mouse)) ui.in.mouse=v2(-1e6f,-1e6f);
     dl_push_clip(ui.dl,r);
@@ -673,5 +686,9 @@ static void warp_panel(Rect r) {
             rig_caption(r,y,"Shift locks the drag to one axis.",C_TX3);
         }
     }
+#ifdef __ANDROID__
+    content = y + scroll - r.y + 32;
+    android_scrollbar(r, content, scroll);
+#endif
     dl_pop_clip(ui.dl); ui.in.mouse=mouse;
 }

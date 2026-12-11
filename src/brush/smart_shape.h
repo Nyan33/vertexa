@@ -16,6 +16,7 @@ typedef struct {
     bool enabled, attempted;
     double moved_at;
     float unit, spacing;        // drawing units per logical pixel; sample spacing
+    float hold_slop;             // movement from the last stable point that restarts the hold
     int count;
     V2 anchor, trace[SMART_TRACE_CAP];
     SmartFit fit;

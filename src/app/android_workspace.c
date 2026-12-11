@@ -14,6 +14,68 @@ bool android_button(UiId id, Rect r, IconId icon, bool on) {
     return b.clicked;
 }
 
+// A vertical swipe takes over from the row under the finger. Use sample
+// history to distinguish coalesced quick swipes from taps, too. A horizontal
+// start leaves the sequence to sliders and drag-out controls.
+bool android_scroll(Rect view, float height, float *offset, float wheel_step, bool allow_hold) {
+    static struct {
+        const float *owner;
+        V2 start;
+        float last_y;
+        double began;
+        bool dragging, yielded;
+    } gesture;
+    const UiId scroll_id = ui_id("android-scroll");
+    Input *in = &ui.in;
+    float limit = MAX(0, height - view.h);
+    if (ui.popup || (ui.modal && !ui.in_overlay)) {
+        if (gesture.owner == offset) gesture.owner = NULL;
+        return false;
+    }
+    if (in->pressed[0]) {
+        V2 start = ui.left_press_event ? ui.left_press_pos : in->mouse;
+        if (rect_has(view, start)) {
+            gesture.owner = offset;
+            gesture.start = start;
+            gesture.last_y = start.y;
+            gesture.began = ui.time;
+            gesture.dragging = gesture.yielded = false;
+        } else if (gesture.owner == offset) gesture.owner = NULL;
+    }
+    bool captured = false;
+    if (gesture.owner == offset && (in->down[0] || in->released[0])) {
+        if (!gesture.dragging && !gesture.yielded) {
+            int first = in->pressed[0] && ui.left_press_event ? ui.left_press_sample : 0;
+            int last = ui.left_release_event ? ui.left_release_sample : ui.nmsamples;
+            for (int i = first; i <= last; i++) {
+                V2 p = i < last ? ui.msamples[i] : in->mouse;
+                float dx = fabsf(p.x - gesture.start.x), dy = fabsf(p.y - gesture.start.y);
+                if (MAX(dx, dy) < 8) continue;
+                if (dy >= dx && (!allow_hold || ui.time - gesture.began < .35)) gesture.dragging = true;
+                else gesture.yielded = true;
+                break;
+            }
+        }
+        if (gesture.dragging) {
+            *offset += gesture.last_y - in->mouse.y;
+            gesture.last_y = in->mouse.y;
+            ui.active = scroll_id; // the lift isn't a click, even over fixed controls
+            captured = true;
+        }
+    }
+    if (gesture.owner == offset && !in->down[0]) gesture.owner = NULL;
+    if (rect_has(view, in->mouse) && ui_mouse_free()) *offset -= wheel_step * in->wheel_y;
+    *offset = CLAMP(*offset, 0, limit);
+    return captured;
+}
+
+void android_scrollbar(Rect view, float height, float offset) {
+    if (height <= view.h || view.h <= 0) return;
+    float h = MIN(view.h, MAX(18, view.h * view.h / height));
+    float t = offset / (height - view.h);
+    dl_rrect(ui.dl, rect(view.x + view.w - 3, view.y + t * (view.h - h), 3, h), 1.5f, C_TX3);
+}
+
 static void color_button(Rect r) {
     UiResp b = ui_interact(ui_id("touch-color"), r);
     V2 c = {r.x + r.w / 2, r.y + r.h / 2};
@@ -107,7 +169,7 @@ static void drawer(Rect full, bool side) {
     float target_h = sheet == SHEET_TOOLS ? 330 : sheet == SHEET_COLOR ? 438 : 490;
     Rect box = side ? cut_right(&full, MIN(370, full.w)) : cut_bottom(&full, MIN(target_h, full.h));
     if (side && box.h > target_h) box.h = target_h;
-    if (!ui.popup && ui.in.pressed[0] && !rect_has(box, ui.in.mouse)) {
+    if (!ui.popup && ui.in.pressed[0] && !rect_has(box, ui.left_press_event ? ui.left_press_pos : ui.in.mouse)) {
         sheet = SHEET_NONE;
         return;
     }

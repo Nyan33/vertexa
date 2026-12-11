@@ -183,11 +183,16 @@ static BrushOpts opts_for(char tool) {
 
 static double stroke_clock(void) { return stm_ms(stm_now()); }
 
-static void begin_stroke(char tool, bool eraser_tip) {
+static void begin_stroke(char tool, bool eraser_tip, bool touch) {
     BrushOpts o = opts_for(tool);
     bb_begin(&S.b, o);
     bool smart = app.smart_shape && !o.erase && !eraser_tip;
     smart_begin(&S.smart, smart, o.unit, smart ? stroke_clock() : 0);
+    // A held fingertip's centroid wanders more than a stylus point, and
+    // rolls on lift. Ignore that local wobble for recognition only: the
+    // brush builder still receives every raw sample. A drag over 5 dp
+    // resumes freehand and the recognizer's geometric tests stay strict.
+    if (touch) S.smart.hold_slop = 5.0f * o.unit;
     S.draw_tool = tool;
     S.drawing = true;
 }
@@ -249,7 +254,7 @@ static bool pen_input(PenPhase phase, const PenSample *sample) {
             !app_tool_paints(app.tool) || !rect_has(S.r, p) || st_cannot_edit()) return false;
         for (int i = 0; i < S.npen_holes; i++) if (rect_has(S.pen_holes[i], p)) return false;
         if (app.playing) app_play(false);
-        begin_stroke((app.tool == 'B' && sample->eraser && !app.pen_eraser_tool) ? 'E' : app.tool, sample->eraser);
+        begin_stroke((app.tool == 'B' && sample->eraser && !app.pen_eraser_tool) ? 'E' : app.tool, sample->eraser, sample->touch);
         S.pen_drawing = true;
         ui.active = ui_id("stage");
         ui.focus = 0;
@@ -514,7 +519,7 @@ void stage_ui(Rect r) {
                 if (why) app_toast("%s", why);
                 else {
                     if (app.playing) app_play(false);
-                    begin_stroke(t, false);
+                    begin_stroke(t, false, false);
                     stroke_sample(st_local(ui.in.mouse), 1, 0);
                 }
             }

@@ -767,7 +767,11 @@ static void brush_editor(Rect r) {
     static float scroll, content;
     static bool dirty;
     static bool open[7] = {true, true, true, true, true, true, false};
+#ifdef __ANDROID__
+    android_scroll(r, content, &scroll, 40, false);
+#else
     if (rect_has(r, ui.in.mouse) && ui_mouse_free() && ui.in.wheel_y != 0) scroll -= ui.in.wheel_y * 40;
+#endif
     scroll = clampf(scroll, 0, MAX(0, content - r.h));
     float x = r.x + 16, w = r.w - 32, y = r.y + 12 - scroll;
 
@@ -866,7 +870,13 @@ static void brushes_tab(Rect r) {
     static float scroll;
     float list_h = r.h - 8, content = n * 36.0f + 4;
     Rect list = {r.x, r.y + 4, r.w, list_h};
+    static int press = -1, drag = -1;
+    static float press_y;
+#ifdef __ANDROID__
+    if (android_scroll(list, content, &scroll, 36, true)) press = drag = -1;
+#else
     if (rect_has(list, ui.in.mouse) && ui_mouse_free() && ui.in.wheel_y != 0) scroll -= ui.in.wheel_y * 36;
+#endif
     static int shown = -1;   // keep a newly chosen preset (e.g. just imported) in view
     if (app.preset != shown) {
         float py = app.preset * 36.0f;
@@ -874,8 +884,6 @@ static void brushes_tab(Rect r) {
         if (py + 40 > scroll + list_h) scroll = py + 40 - list_h;
         shown = app.preset;
     }
-    static int press = -1, drag = -1;   // the row pressed; the row being moved once the mouse goes 5 px
-    static float press_y;
     if (drag >= 0) {   // near the edges the list scrolls by itself
         if (ui.in.mouse.y < list.y + 24) scroll -= 6;
         if (ui.in.mouse.y > list.y + list.h - 24) scroll += 6;
@@ -909,7 +917,12 @@ static void brushes_tab(Rect r) {
             app_apply_preset(i);
             B_EDIT = i;
         }
+#ifdef __ANDROID__
+        if (re.pressed) { press = i; press_y = ui.in.mouse.y; }
+        if (re.clicked) {
+#else
         if (re.pressed) {
+#endif
             u32 mods = ui.in.mods;
             if (mods & MOD_CTRL) {          // pick more (the current one comes along)
                 if (!arrlen(PICK)) arrput(PICK, app.preset);
@@ -929,7 +942,12 @@ static void brushes_tab(Rect r) {
     }
     // moving a row: where it would land
     int slot = CLAMP((int)floorf((ui.in.mouse.y - top) / 36 + 0.5f), 0, n);
-    if (press >= 0 && ui.in.down[0] && drag < 0 && fabsf(ui.in.mouse.y - press_y) > 5) drag = press;
+#ifdef __ANDROID__
+    const float drag_slop = 8;
+#else
+    const float drag_slop = 5;
+#endif
+    if (press >= 0 && ui.in.down[0] && drag < 0 && fabsf(ui.in.mouse.y - press_y) >= drag_slop) drag = press;
     if (drag >= 0) {
         ui_cursor(SAPP_MOUSECURSOR_RESIZE_NS);
         if (slot != drag && slot != drag + 1) dl_rrect(ui.dl, rect(r.x + 10, top + slot * 36.0f - 2, r.w - 20, 2), 1, C_AC);
@@ -1041,7 +1059,11 @@ static void library_tab(Rect r) {
 #endif
     Rect list = {r.x, r.y + 36, r.w, r.h - 36};
     float content = n * 36.0f + 8;
+#ifdef __ANDROID__
+    if (android_scroll(list, content, &lib_scroll, 36, true)) lib_drag = 0;
+#else
     if (rect_has(list, ui.in.mouse) && ui_mouse_free() && ui.in.wheel_y) lib_scroll -= ui.in.wheel_y * 36;
+#endif
     lib_scroll = clampf(lib_scroll, 0, MAX(0, content - list.h));
     dl_push_clip(ui.dl, list);
     float y = list.y + 2 - lib_scroll;
@@ -1075,7 +1097,12 @@ static void library_tab(Rect r) {
             ui_tooltip(id, row, tip);
         }
         if (re.dbl && key > 0) { symbol_edit(key); lib_drag = 0; continue; }
+#ifdef __ANDROID__
+        if (re.pressed) lib_drag = key;
+        if (re.clicked) {
+#else
         if (re.pressed) {
+#endif
             u32 mods = ui.in.mods;
             if (mods & MOD_CTRL) { int k = lib_index(key); if (k >= 0) arrdel(LIB_SEL, k); else arrput(LIB_SEL, key); lib_anchor = key; }
             else if (mods & MOD_SHIFT) {
@@ -1085,7 +1112,9 @@ static void library_tab(Rect r) {
             } else {
                 if (lib_index(key) < 0) { arrsetlen(LIB_SEL, 0); arrput(LIB_SEL, key); }
                 lib_anchor = key;
+#ifndef __ANDROID__
                 lib_drag = key;   // a drag puts it on the stage
+#endif
             }
         }
         if (re.released && !(ui.in.mods & (MOD_CTRL | MOD_SHIFT)) && !rect_has(stage_rect(), ui.in.mouse) && arrlen(LIB_SEL) > 1 && re.clicked) {
@@ -1154,7 +1183,7 @@ static void library_drag(void) {
         ui_cursor(SAPP_MOUSECURSOR_POINTING_HAND);
     } else {
 #ifdef __ANDROID__
-        if (!rect_has(touch_library_bounds, ui.in.mouse))
+        if (ui.in.released[0] && !rect_has(touch_library_bounds, ui.in.mouse))
 #endif
         if (rect_has(stage_rect(), ui.in.mouse)) { if (lib_drag > 0) library_place(lib_drag, ui.in.mouse); else bitmap_place(-lib_drag, ui.in.mouse); }
         lib_drag = 0;
@@ -1582,7 +1611,11 @@ static void props_tab(Rect r) {
     // the panel scrolls; the mouse only counts inside it (unless a menu of it is open)
     static float scroll, content;
     Rect view = r;
+#ifdef __ANDROID__
+    android_scroll(view, content, &scroll, 40, false);
+#else
     if (rect_has(view, ui.in.mouse) && ui_mouse_free() && ui.in.wheel_y) scroll -= ui.in.wheel_y * 40;
+#endif
     scroll = clampf(scroll, 0, MAX(0, content - view.h));
     V2 mouse = ui.in.mouse;
     if (!ui.popup && !rect_has(view, mouse)) ui.in.mouse = v2(-1e6f, -1e6f);
@@ -1825,28 +1858,14 @@ void android_panel(Rect r, TouchSheet sheet) {
             }
         }
     }
-    // Page controls feed the editor's scrolling code. No synthetic touch
-    // events are delivered to sliders or to the stage behind this sheet.
-    Rect nav = cut_bottom(&r, 40);
-    float before = ui.in.wheel_y;
-    V2 mouse = ui.in.mouse;
-    int direction = 0;
-    if (ui_text_button(ui_id("touch-pages-up"), cut_left(&nav, nav.w / 2), "↑", false)) direction = 1;
-    if (ui_text_button(ui_id("touch-pages-down"), nav, "↓", false)) direction = -1;
-    if (direction) {
-        ui.in.wheel_y = direction * MAX(1, floorf(r.h / 40) - 1);
-        ui.in.mouse = v2(r.x + 1, r.y + r.h / 2);
-    }
     dl_push_clip(ui.dl, r);
     if (sheet == SHEET_LIBRARY) library_tab(r);
     else if (sheet == SHEET_BRUSHES) brushes_tab(r);
     else if (app.tool == 'M' && !app.doc->nedit) rig_panel(r);
     else props_tab(r);
     dl_pop_clip(ui.dl);
-    ui.in.mouse = mouse;
-    ui.in.wheel_y = before;
     if (sheet == SHEET_LIBRARY) {
-        touch_library_bounds = rect(r.x, r.y - 44, r.w, r.h + 84);
+        touch_library_bounds = rect(r.x, r.y - 44, r.w, r.h + 44);
         library_drag();
     }
 }

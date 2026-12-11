@@ -125,6 +125,27 @@ static void tap_between_frames(float x, float y) {
     tick();
 }
 
+// Drag beginning over a tappable control. Android sends the same primary
+// pointer flags/samples to app_frame, including a batch arriving before draw.
+static void swipe(float x, float from, float to, bool batch) {
+    ui.in.prev = ui.in.mouse; ui.in.mouse = v2(x, from); ui.in.mouse_inside = true;
+    ui.in.down[0] = ui.in.pressed[0] = true;
+    ui.left_press_event = true; ui.left_press_sample = 0; ui.left_press_pos = ui.in.mouse;
+    if (!batch) { tick(); ui.left_press_event = false; }
+    for (int i = 1; i <= 4; i++) {
+        ui.in.prev = ui.in.mouse;
+        ui.in.mouse = v2(x, from + (to - from) * i / 4);
+        ui.msamples[ui.nmsamples++] = ui.in.mouse;
+        if (!batch) { tick(); ui.nmsamples = 0; }
+    }
+    ui.in.down[0] = false; ui.in.released[0] = true;
+    ui.left_release_event = true; ui.left_release_sample = ui.nmsamples;
+    tick();
+    ui.left_press_event = ui.left_release_event = false;
+    ui.nmsamples = 0;
+    tick();
+}
+
 // Inspect the dark half of the two-tone cursor that was really submitted
 // to the overlay's draw list. A selection/swatches use different colors.
 static float contact_ring_radius(void) {
@@ -265,21 +286,25 @@ static bool theme_file_has(const char *text) {
 static void exercise_custom_theme(void) {
     // All operations are ordinary taps in the minimum Android viewport.
     assert(w == 320 && h == 280 && !app.settings);
-    Color previous = C_AC, art = app.fill;
+    Color previous = C_AC, background = C_BG, art = app.fill;
     tap(220,24); tap(250,82); assert(app.settings);  // editor gear > Theme
     tap(81,244);  // New theme, an independent copy of the active preset
+    swipe(108,150,102,false); // Window moves to the first visible row
+    tap(110,92); tap_between_frames(209,154); tap_between_frames(160,154);
+    tap(250,244); // Done, with the role list's scroll position intact
+    swipe(108,102,150,true); // Back to Accent without opening a different role
     tap(110,92);  // Accent
     tap_between_frames(209,154); tap_between_frames(160,154);
     assert(C_AC == previous && app.fill == art);  // draft stays separate from the UI and brush
     tap(250,244); tap(250,244);  // Done > Save
     Color saved = C_AC;
-    assert(saved != previous && app.fill == art);
+    assert(saved != previous && C_BG != background && app.fill == art);
     assert(theme_file_has("@Custom\t") && theme_file_has("\nCustom\t"));
     THEME[TC_AC] = previous;
     settings_load();
     assert(C_AC == saved);
 
-    tap(270,184);  // Edit Custom on the revealed preset page
+    tap(270,184);  // Edit Custom, automatically scrolled into view
     tap(110,92); tap(160,111); tap(154,140);  // change Accent
     tap(75,244);   // Reset color
     tap(250,244); tap(250,244);  // Done > Save
@@ -287,12 +312,12 @@ static void exercise_custom_theme(void) {
 
     tap(81,244); tap(250,244);   // another copy > Save
     assert(theme_file_has("@Custom 2\t") && theme_file_has("\nCustom 2\t"));
-    tap(270,136);  // Edit Custom 2
+    tap(270,184);  // Edit Custom 2
     tap(110,92); tap(208,154); tap(149,140);
     back(); back();  // Color -> draft roles -> presets: discard unsaved edit
     assert(app.settings && C_AC == saved);
 
-    tap(270,136); tap(45,244); // edit > trash
+    tap(270,184); tap(45,244); // edit > trash
     tap(70,244);              // Cancel delete
     assert(theme_file_has("\nCustom 2\t") && C_AC == saved);
     tap(45,244); tap(250,244); // Confirm delete of active Custom 2
@@ -301,9 +326,55 @@ static void exercise_custom_theme(void) {
 
     // Reapply the remaining preset, then prove a built-in was not modified.
     tap(120,184); assert(C_AC == saved);
-    tap(159,244); tap(120,136); assert(C_AC == previous);
+    swipe(120,120,210,false); tap(120,136); assert(C_AC == previous);
     assert(app.fill == art);
     back(); assert(!app.settings);
+}
+
+static void exercise_scroll_lists(void) {
+    w = 360; h = 800; tick();
+    tap(95,125); assert(!app.home);
+    Doc *d = app.doc;
+    int original_layer = doc_active(d)->id;
+    for (int i = 0; i < 13; i++) doc_add_layer(d, LT_VECTOR, "Swipe layer");
+    int first_layer = doc_tl(d)->layers[0].id;
+    int last_layer = doc_tl(d)->layers[13].id;
+    int last_symbol = 0;
+    for (int i = 0; i < 20; i++) last_symbol = doc_add_symbol(d, "Swipe symbol", 0);
+    int current_preset = app.preset;
+    for (int i = 0; i < 18; i++) {
+        BrushPreset preset = app.presets[0];
+        snprintf(preset.name, sizeof(preset.name), "Swipe brush %d", i);
+        arrput(app.presets, preset);
+    }
+    tick();
+
+    // Overflowing timeline: quick strokes scroll rather than reorder,
+    // change the active layer, or scrub the frame grid.
+    int frame = doc_tl(d)->frame;
+    for (int i = 0; i < 8; i++) swipe(55,785,737,i % 2);
+    assert(doc_active(d)->id == original_layer && doc_tl(d)->frame == frame);
+    assert(doc_tl(d)->layers[0].id == first_layer && doc_tl(d)->layers[13].id == last_layer);
+    tap(54,787);
+    assert(doc_active(d)->id == last_layer);
+    for (int i = 0; i < 8; i++) swipe(55,742,790,i % 2);
+    tap(54,746);
+    assert(doc_active(d)->id == first_layer);
+
+    tap(w-24,24); assert(android_sheet_open());
+    for (int i = 0; i < 3; i++) swipe(55,737,485,i % 2);
+    int selected = 0;
+    assert(library_selection(&selected, 1) == 0);
+    tap(54,779);
+    assert(library_selection(&selected, 1) == 1 && selected == last_symbol);
+    tap(w-24,h-490+22); assert(!android_sheet_open());
+
+    if (app.tool != 'B') tap(24,h-162);
+    tap(24,h-162); assert(android_sheet_open());
+    for (int i = 0; i < 4; i++) swipe(55,735,462,i % 2);
+    assert(app.preset == current_preset);
+    tap(57,775); assert(app.preset == arrlen(app.presets) - 1);
+    tap(w-24,h-490+22); assert(!android_sheet_open());
 }
 
 static void exercise(void) {
@@ -402,11 +473,19 @@ static void exercise(void) {
     tap(220,24); assert(app.settings); // compact phone Settings gear
     assert(!pen(PEN_DOWN, &p));
     assert(!app.smart_shape);
-    tap(240,173); assert(app.smart_shape); // Smart Shape on the first compact page
-    tap(256,244);  // Auto-save
+    tap(240,173); assert(app.smart_shape); // Smart Shape at the top even in split-screen
+    swipe(240,175,87,false); // Smart Shape control -> Auto-save; don't toggle
+    assert(app.smart_shape && app.autosave_min == 0);
     tap(103,173); assert(app.autosave_min == 1);
-    tap(256,244);  // next setting: Recovery
+    swipe(130,173,85,true); // same gesture, entire drag in one frame
+    assert(app.autosave_min == 1 && app.recovery_min == 2);
     tap(132,173); assert(app.recovery_min == 1);
+    for (int i = 0; i < 6; i++) swipe(235,240,135,false); // clamp to last row
+    bool scrub = app.scrub_audio;
+    tap(scrub ? 90 : 230,230); assert(app.scrub_audio != scrub);
+    for (int i = 0; i < 6; i++) swipe(235,135,240,false); // back to first row
+    tap(80,173); assert(!app.smart_shape);
+    tap(240,173); assert(app.smart_shape);
     tap(160,84);   // Performance tab
     tap(240,173); assert(app.gpu_low);
     back(); assert(!app.settings && !app.home);
@@ -423,6 +502,7 @@ static void exercise(void) {
     tap(160,338); assert(!app_modal() && !app.home);  // Cancel
     tap(22,24); tap(253,338); assert(app.home);       // Save and close
     recent_preview(61,294);
+    exercise_scroll_lists();
 }
 
 int main(int argc, char **argv) {
@@ -444,5 +524,5 @@ int main(int argc, char **argv) {
     exercise();
     font_shutdown(); gfx_shutdown(); sg_shutdown();
     eglDestroyContext(egl,ctx); eglDestroySurface(egl,surface); eglTerminate(egl);
-    puts("PASS: native Home, touch editor, settings, timed Smart Shape preview/Undo, contact-only cursor, HSVA, layer delete/reparent, history and VXA reopen");
+    puts("PASS: native Home, touch editor, scrollable settings/timeline/brushes/library, timed Smart Shape preview/Undo, contact-only cursor, HSVA, layer delete/reparent, history and VXA reopen");
 }

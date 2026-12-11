@@ -81,7 +81,13 @@ UiResp ui_interact(UiId id, Rect r) {
     bool inside = rect_has(r, ui.in.mouse) && rect_has(dl_clip(ui.dl), ui.in.mouse) && ui_mouse_free();
     o.hover = inside && (!ui.active || ui.active == id);
     if (o.hover) ui.hot_next = id;
-    if (o.hover && ui.in.pressed[0]) { ui.active = id; ui.press_pos = ui.in.mouse; o.pressed = true; ui.focus = 0; }
+    bool down_here = true;
+#ifdef __ANDROID__
+    // A batched DOWN/UP must not click a button the finger only lifted over.
+    if (ui.left_press_event)
+        down_here = rect_has(r, ui.left_press_pos) && rect_has(dl_clip(ui.dl), ui.left_press_pos);
+#endif
+    if (o.hover && ui.in.pressed[0] && down_here) { ui.active = id; ui.press_pos = ui.in.mouse; o.pressed = true; ui.focus = 0; }
     if (ui.active == id) {
         o.held = ui.in.down[0];
         o.delta = v2(ui.in.mouse.x - ui.in.prev.x, ui.in.mouse.y - ui.in.prev.y);

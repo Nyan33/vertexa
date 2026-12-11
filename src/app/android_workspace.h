@@ -10,3 +10,5 @@ void android_workspace(Rect full);
 void android_panel(Rect panel, TouchSheet sheet);
 float android_timeline_height(void);
 bool android_button(UiId id, Rect r, IconId icon, bool on);
+bool android_scroll(Rect view, float height, float *offset, float wheel_step, bool allow_hold);
+void android_scrollbar(Rect view, float height, float offset);

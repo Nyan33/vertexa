@@ -248,8 +248,17 @@ static void layer_drag(Rect r, int *rows, int nrows) {
     Doc *d = app.doc;
     if (!T.lpress) return;
     if (ui.in.down[0]) {
-        if (!T.ldragging && fabsf(ui.in.mouse.y - T.lpress_y) > 4) T.ldragging = true;
+#ifdef __ANDROID__
+        const float drag_slop = 8;
+#else
+        const float drag_slop = 4;
+#endif
+        if (!T.ldragging && fabsf(ui.in.mouse.y - T.lpress_y) >= drag_slop) T.ldragging = true;
         if (!T.ldragging) return;
+#ifdef __ANDROID__
+        if (lsel_index(T.lpress) < 0) lsel_only(T.lpress);
+        doc_tl(d)->active = T.lpress;
+#endif
         float top = r.y + M_RULER_H - T.sy, fy = (ui.in.mouse.y - top) / M_ROW_H;
         int i = (int)floorf(fy);
         float frac = fy - i;
@@ -435,7 +444,12 @@ static void names(Rect r, int *rows, int nrows) {
             char op[8]; snprintf(op, sizeof(op), "%d%%", (int)roundf(l->opacity * 100));
             font_draw_in(ui.dl, F_MONO, rect(ey.x - 44, y, 40, M_ROW_H - 1), ALIGN_RIGHT, op, C_TX3);
         }
+#ifdef __ANDROID__
+        if (re.pressed) { T.lpress = l->id; T.lpress_y = ui.in.mouse.y; T.ldragging = false; }
+        if (re.clicked && !T.ldragging) {
+#else
         if (re.pressed) {
+#endif
             Timeline *t = doc_tl(d);
             u32 mods = ui.in.mods;
             if (mods & MOD_CTRL) {             // add / take away one layer
@@ -452,7 +466,9 @@ static void names(Rect r, int *rows, int nrows) {
             } else {
                 if (lsel_index(l->id) < 0) lsel_only(l->id);
                 t->active = l->id;
+#ifndef __ANDROID__
                 T.lpress = l->id; T.lpress_y = ui.in.mouse.y; T.ldragging = false;
+#endif
             }
             clear_frames();
         }
@@ -465,7 +481,9 @@ static void names(Rect r, int *rows, int nrows) {
     }
     layer_drag(r, rows, nrows);
     dl_pop_clip(ui.dl);
+#ifndef __ANDROID__
     if (rect_has(r, ui.in.mouse) && ui_mouse_free() && ui.in.wheel_y != 0) T.sy = MAX(0, T.sy - ui.in.wheel_y * 24);
+#endif
     layer_menu();
 }
 
@@ -926,16 +944,18 @@ void timeline_ui(Rect r) {
     Rect nm = cut_left(&r, clampf(r.w * .38f, 138, M_NAMES_W));
     Rect label = {nm.x + 8, nm.y, nm.w - 16, M_RULER_H};
     char n[32]; snprintf(n, sizeof(n), "%d %s", nrows, nrows == 1 ? "layer" : "layers");
-    int visible = MAX(1, (int)((nm.h - M_RULER_H - 8) / M_ROW_H));
-    if (nrows > visible) {
-        if (ui_text_button(ui_id("layer-next"), cut_right(&label, 32), "↓", false)) T.sy += visible * M_ROW_H;
-        if (ui_text_button(ui_id("layer-prev"), cut_right(&label, 32), "↑", false)) T.sy -= visible * M_ROW_H;
+    Rect layer_list = rect(nm.x, nm.y + M_RULER_H, nm.w, nm.h - M_RULER_H);
+    if (android_scroll(layer_list, nrows * M_ROW_H, &T.sy, 24, true)) {
+        T.lpress = 0;
+        T.ldragging = false;
     }
-    T.sy = clampf(T.sy, 0, MAX(0, nrows * M_ROW_H - nm.h + M_RULER_H + 8));
     font_draw_in(ui.dl, F_SMALL, label, ALIGN_LEFT, n, C_TX2);
 #else
     Rect nm = cut_left(&r, M_NAMES_W);
 #endif
     names(nm, rows, nrows);
+#ifdef __ANDROID__
+    android_scrollbar(layer_list, nrows * M_ROW_H, T.sy);
+#endif
     grid(r, rows, nrows);
 }
