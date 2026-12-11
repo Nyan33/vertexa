@@ -14,6 +14,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -31,6 +32,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
 
 public final class MainActivity extends Activity implements EditorCanvas.Events {
@@ -47,7 +49,7 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
     private TextView undo, redo, play, frameStatus, drawing, erasing, penInput;
     private int brushColor=0xff302342;
     private float brushWidth=16;
-    private boolean penOnly, erase, expanded=true, showAssets, landscape, isPlaying;
+    private boolean penOnly, erase, expanded=true, showAssets, landscape, compactHeader, shortLandscape, isPlaying;
     private File recent;
     private int visibleStart=1, cachedFrames=-1, cachedActive=-1, lastPainted=-1;
     private int[] keys=new int[0];
@@ -77,7 +79,7 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
             NativeDoc.nSeek(model.h,state.getInt("frame",1));
         }
         canvas=new EditorCanvas(this,model,this);
-        layout();
+        configureLayout(getResources().getConfiguration());
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean("timeline",expanded);state.putBoolean("library",showAssets);state.putInt("frame",info()[2]);
@@ -94,7 +96,7 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
     }
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
-        stop();canvas.contacts.cancel();layout();
+        stop();canvas.contacts.cancel();configureLayout(configuration);
     }
     @Override public boolean playing() { return isPlaying; }
     @Override public void committed() { changed(); }
@@ -154,22 +156,27 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
     }
     private void setBrush() { canvas.brush(brushColor,brushWidth,erase,penOnly);state(drawing,!erase,true);state(erasing,erase,true);state(penInput,penOnly,true); }
 
-    private void layout() {
+    void configureLayout(Configuration configuration) {
         if(sheet!=null) { sheet.setOnDismissListener(null);sheet.dismiss();sheet=null; }
         if(canvas.getParent()!=null) ((ViewGroup)canvas.getParent()).removeView(canvas);
-        landscape=getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;
+        landscape=configuration.orientation==Configuration.ORIENTATION_LANDSCAPE;
+        compactHeader=configuration.screenWidthDp>0&&configuration.screenWidthDp<320;
+        shortLandscape=landscape&&configuration.screenHeightDp>0&&configuration.screenHeightDp<420;
         cachedFrames=-1;cachedActive=-1;lastPainted=-1;
         shell=column();shell.setBackgroundColor(PAPER);
         LinearLayout top=row();top.setPadding(dp(10),dp(4),dp(4),dp(4));top.setBackgroundColor(PANEL);
-        TextView badge=label("V",22,ACCENT);badge.setGravity(Gravity.CENTER);badge.setTypeface(null,Typeface.BOLD);
-        badge.setBackground(round(BUTTON,LINE,10));add(top,badge,42,42,9);
+        if(!compactHeader&&configuration.screenWidthDp>=360) {
+            TextView badge=label("V",22,ACCENT);badge.setGravity(Gravity.CENTER);badge.setTypeface(null,Typeface.BOLD);
+            badge.setBackground(round(BUTTON,LINE,10));add(top,badge,42,42,9);
+        }
         LinearLayout identity=column();identity.setGravity(Gravity.CENTER_VERTICAL);
-        TextView word=label("Vertexa",17,TEXT);word.setTypeface(null,Typeface.BOLD);identity.addView(word);
-        identity.addView(label("MOBILE  /  PREVIEW",9,SUB));
+        TextView word=label("Vertexa",17,TEXT);word.setTypeface(null,Typeface.BOLD);
+        word.setSingleLine(true);word.setEllipsize(TextUtils.TruncateAt.END);identity.addView(word);
+        if(!compactHeader&&configuration.screenWidthDp>=360) identity.addView(label("MOBILE  /  PREVIEW",9,SUB));
         weight(top,identity);
         undo=button("Undo","Undo",()->{ beforeEdit();if(NativeDoc.nUndo(model.h,false)) changed(); });
         redo=button("Redo","Redo",()->{ beforeEdit();if(NativeDoc.nUndo(model.h,true)) changed(); });
-        add(top,undo,-2,44,4);add(top,redo,-2,44,4);
+        if(!compactHeader) { add(top,undo,-2,44,4);add(top,redo,-2,44,4); }
         add(top,button("File","Project file menu",this::fileMenu),-2,44,4);
         add(top,button("Library","Asset library",this::toggleAssets),-2,44,4);
         add(shell,top,-1,53,0);
@@ -178,11 +185,21 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
         assetsSide=column();
         if(landscape) {
             // The canvas and assets are separate, then the narrow right-hand tools.
-            add(work,assetsSide,getResources().getConfiguration().screenWidthDp>=900?246:174,-1,0);
-            buildDock();add(work,dock,71,-1,0);
+            add(work,assetsSide,configuration.screenWidthDp>=900?246:174,-1,0);
+            buildDock();
+            ScrollView tools=new ScrollView(this);
+            tools.setBackgroundColor(PANEL);
+            tools.addView(dock,new ScrollView.LayoutParams(-1,-2));
+            add(work,tools,71,-1,0);
         } else buildDock();
         weight(shell,work);
-        if(!landscape) add(shell,dock,-1,54,0);
+        if(!landscape) {
+            HorizontalScrollView tools=new HorizontalScrollView(this);
+            tools.setBackgroundColor(PANEL);
+            tools.setHorizontalScrollBarEnabled(false);
+            tools.addView(dock,new HorizontalScrollView.LayoutParams(-2,-1));
+            add(shell,tools,-1,54,0);
+        }
         timeline=column();timeline.setBackgroundColor(PANEL);timeline.setPadding(dp(8),dp(4),dp(3),dp(4));
         buildTimeline();
         add(shell,timeline,-1,-2,0);
@@ -205,12 +222,18 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
     private void buildTimeline() {
         timeline.removeAllViews();
         LinearLayout controls=row();
-        play=button(isPlaying?"Pause":"Play","Play animation",this::togglePlay);
+        play=button(isPlaying?"Pause":"Play",isPlaying?"Pause animation":"Play animation",this::togglePlay);
         add(controls,play,-2,44,4);
-        add(controls,button("Layers","Timeline layers",this::layerMenu),-2,44,4);
-        add(controls,button("+ Frame","Add blank or duplicate frame",this::frameMenu),-2,44,4);
         frameStatus=label("",11,MINT);frameStatus.setGravity(Gravity.CENTER);
-        weight(controls,frameStatus);
+        if(expanded) {
+            add(controls,button("Layers","Timeline layers",this::layerMenu),-2,44,4);
+            add(controls,button("+ Frame","Add blank or duplicate frame",this::frameMenu),-2,44,4);
+            weight(controls,frameStatus);
+        } else {
+            add(controls,button("‹","Previous frame",()->travel(info()[2]-1)),44,44,3);
+            weight(controls,frameStatus);
+            add(controls,button("›","Next frame",()->travel(info()[2]+1)),44,44,3);
+        }
         add(controls,button(expanded?"⌄":"⌃",expanded?"Hide timeline":"Show timeline",()->{
             expanded=!expanded;buildTimeline();refresh(true);
         }),46,44,3);
@@ -224,7 +247,7 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
             if(visibleStart+SLICE<=info()[3]) { visibleStart+=SLICE;refresh(true); }
         }),46,44,1);
         add(timeline,strip,-1,49,0);
-        if(landscape) {
+        if(landscape&&!shortLandscape) {
             TextView detail=label("TIMELINE   /   dots mark drawings on the active layer",10,SUB);
             detail.setPadding(dp(8),dp(4),0,0);add(timeline,detail,-1,23,0);
         }
@@ -386,9 +409,17 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
     }
     private void fileMenu() {
         beforeEdit();
-        String[] items={"New project","Open .vxa","Save a copy as .vxa","Open Mika rig demo",
-            canvas.showOnion?"Turn off onion skin":"Onion skin: previous frame","About this prototype"};
-        new AlertDialog.Builder(this).setTitle("Vertexa Mobile").setItems(items,(d,i)->{
+        ArrayList<String> items=new ArrayList<>(Arrays.asList("New project","Open .vxa","Save a copy as .vxa","Open Mika rig demo",
+            canvas.showOnion?"Turn off onion skin":"Onion skin: previous frame","About this prototype"));
+        if(compactHeader) {
+            if(undo.isEnabled()) items.add("Undo");
+            if(redo.isEnabled()) items.add("Redo");
+        }
+        new AlertDialog.Builder(this).setTitle("Vertexa Mobile").setItems(items.toArray(new String[0]),(d,i)->{
+            String action=items.get(i);
+            if(action.equals("Undo")||action.equals("Redo")) {
+                if(NativeDoc.nUndo(model.h,action.equals("Redo"))) changed();return;
+            }
             if(i==0||i==3) {
                 new AlertDialog.Builder(this).setTitle(i==0?"Start a blank project?":"Replace the current project with Mika?")
                     .setMessage("Save a copy from File first if you want to keep this project.")

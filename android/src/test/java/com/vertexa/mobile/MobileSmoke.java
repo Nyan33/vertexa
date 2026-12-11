@@ -2,11 +2,15 @@ package com.vertexa.mobile;
 
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.Intent;
+import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ScrollView;
 
 import java.io.File;
 import java.util.concurrent.atomic.AtomicReference;
@@ -138,16 +142,79 @@ public final class MobileSmoke extends Instrumentation {
             require(NativeDoc.nAssets(doc.h).length>=3,"Separate symbol library missing");
         }
     }
+    private static View findControl(View root,String label) {
+        if(label.contentEquals(root.getContentDescription()==null?"":root.getContentDescription())) return root;
+        if(root instanceof ViewGroup) {
+            ViewGroup group=(ViewGroup)root;
+            for(int i=0;i<group.getChildCount();i++) {
+                View found=findControl(group.getChildAt(i),label);
+                if(found!=null) return found;
+            }
+        }
+        return null;
+    }
+    private static View phoneBounds(MainActivity app,int width,int height,int orientation) {
+        Configuration c=new Configuration(app.getResources().getConfiguration());
+        c.orientation=orientation;c.screenWidthDp=width;c.screenHeightDp=height;
+        app.configureLayout(c);
+        View content=((ViewGroup)app.findViewById(android.R.id.content)).getChildAt(0);
+        measure(content,width,height);
+        return content;
+    }
+    private static void measure(View view,int width,int height) {
+        float d=view.getResources().getDisplayMetrics().density;
+        int w=Math.round(d*width),h=Math.round(d*height);
+        view.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),
+                     View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));
+        view.layout(0,0,w,h);
+    }
+    private static void smallWorkspace(MainActivity app) {
+        View p=phoneBounds(app,240,500,Configuration.ORIENTATION_PORTRAIT);
+        View library=findControl(p,"Asset library");
+        require(library!=null&&library.getWidth()>0&&library.getRight()<=((View)library.getParent()).getWidth(),
+                "The Asset library is clipped in a 240dp header");
+        require(findControl(p,"Undo")==null&&findControl(p,"Project file menu")!=null,
+                "Narrow header failed to leave room for file commands");
+        View collapse=findControl(p,"Hide timeline");
+        if(collapse!=null) collapse.performClick();
+        measure(p,240,500);
+        View prev=findControl(p,"Previous frame"),next=findControl(p,"Next frame");
+        require(prev!=null&&next!=null&&next.getRight()<=((View)next.getParent()).getWidth(),
+                "Collapsed timeline cannot step frames in a narrow window");
+        findControl(p,"Show timeline").performClick();
+        View wide=phoneBounds(app,640,300,Configuration.ORIENTATION_LANDSCAPE);
+        View fit=findControl(wide,"Fit canvas");
+        require(fit!=null&&fit.getParent().getParent() instanceof ScrollView,
+                "Landscape dock has clipped controls instead of scrolling");
+        ScrollView dock=(ScrollView)fit.getParent().getParent();
+        require(dock.getChildAt(0).getHeight()>dock.getHeight(),"Short landscape did not exercise dock overflow");
+        dock.scrollTo(0,fit.getBottom());
+        require(dock.getScrollY()>0 && fit.getBottom()-dock.getScrollY()<=dock.getHeight(),
+                "Cannot scroll far enough to reach Fit");
+    }
     @Override public void onCreate(Bundle arg) { super.onCreate(arg);start(); }
     @Override public void onStart() {
         AtomicReference<Throwable> error=new AtomicReference<>();
-        runOnMainSync(()->{
-            try { ink(getTargetContext());demo(); }
-            catch(Throwable failure) { error.set(failure); }
-        });
+        MainActivity app=null;
+        try {
+            app=(MainActivity)startActivitySync(new Intent(getTargetContext(),MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            MainActivity editor=app;
+            runOnMainSync(()->{
+                try { ink(getTargetContext());demo();smallWorkspace(editor); }
+                catch(Throwable failure) { error.set(failure); }
+            });
+        } catch(Throwable failure) {
+            error.set(failure);
+        } finally {
+            if(app!=null) {
+                MainActivity editor=app;
+                runOnMainSync(editor::finish);
+            }
+        }
         Bundle result=new Bundle();
         if(error.get()==null) {
-            result.putString("stream","\nPASS: stylus down, history, pressure, palm/Cancel, eraser, Pen only, pinch, Undo/Redo, frames, VXA save/reopen, animated rig and Frame Picker\n");
+            result.putString("stream","\nPASS: stylus down, history, pressure, palm/Cancel, eraser, Pen only, pinch, Undo/Redo, frames, VXA save/reopen, animated rig, Frame Picker, 240dp header, collapsed stepping, 300dp landscape dock\n");
             finish(android.app.Activity.RESULT_OK,result);
         } else {
             result.putString("stream","\nFAIL: "+android.util.Log.getStackTraceString(error.get())+"\n");
