@@ -20,6 +20,11 @@ projects while testing this preview.
   stage. The last choice survives a restart. **Ink** still changes color/size;
   picking a brush does not reset them. These are built-in vector tips (no SUT,
   stamp or texture import on mobile).
+- **File → Smart Shape** is off by default. While using Draw, sketch a straight
+  line or a closed oval, triangle or four-sided shape, then hold your finger or pen
+  still. The preview snaps after a short pause; lift to commit one undoable stroke.
+  Keep moving to go back to freehand. Ambiguous shapes, open arcs and the eraser
+  stay unchanged. This is the draw-and-hold interaction, not an Edit Shape menu.
 - **Fit** restores the camera. Two fingers
   pan/zoom without committing a mark. **Pen only** uses a finger for navigation
   instead of ink, while a stylus and its eraser tip work normally.

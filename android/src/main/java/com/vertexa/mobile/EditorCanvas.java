@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
 import android.util.LruCache;
@@ -28,7 +29,17 @@ final class EditorCanvas extends View implements InkContacts.Handler {
     private int tint=0xff252035, preset;
     private float width=16;
     boolean eraser, showOnion;
-    private boolean marking, temporaryErase;
+    private boolean marking, temporaryErase, smartShape, holdPosted;
+    private final Runnable shapeHold=this::checkShapeHold;
+
+    private void checkShapeHold() {
+        holdPosted=false;
+        if(!marking||!smartShape) return;
+        int delay=NativeDoc.nSmartTick(doc.h,SystemClock.uptimeMillis());
+        if(delay>0) { holdPosted=true;postDelayed(shapeHold,delay); }
+        else if(delay==0) postInvalidateOnAnimation();
+    }
+    void smartShape(boolean on) { smartShape=on; }
 
     EditorCanvas(Context c,NativeDoc doc,Events events) {
         super(c);
@@ -114,17 +125,25 @@ final class EditorCanvas extends View implements InkContacts.Handler {
         float xx=(x-startX)/scale,yy=(y-startY)/scale;
         if(xx<0||yy<0||xx>w||yy>h) return false;
         temporaryErase=eraserTip;
-        marking=NativeDoc.nStart(doc.h,preset,width,tint,eraser||eraserTip);
+        float unit=getResources().getDisplayMetrics().density/scale;
+        marking=NativeDoc.nStart(doc.h,preset,width,tint,eraser||eraserTip,smartShape,unit,SystemClock.uptimeMillis());
         if(!marking) events.rejected();
         return marking;
     }
     @Override public void sample(float x,float y,float pressure) {
         inkX=Math.max(0,Math.min(w,(x-startX)/scale));inkY=Math.max(0,Math.min(h,(y-startY)/scale));
-        NativeDoc.nSample(doc.h,inkX,inkY,pressure);
+        NativeDoc.nSample(doc.h,inkX,inkY,pressure,SystemClock.uptimeMillis());
+        // Schedule after input. The Runnable continues the dwell without a
+        // new MotionEvent, so a perfectly steady pen behaves the same as one
+        // that produces a trickle of jitter samples.
+        if(marking&&smartShape&&!temporaryErase&&!eraser&&!holdPosted) {
+            holdPosted=true;post(shapeHold);
+        }
         postInvalidateOnAnimation();
     }
     @Override public void finish(boolean commit) {
-        boolean changed=NativeDoc.nFinish(doc.h,commit);
+        removeCallbacks(shapeHold);holdPosted=false;
+        boolean changed=NativeDoc.nFinish(doc.h,commit,SystemClock.uptimeMillis());
         marking=false;
         if(changed) events.committed();
         else invalidate();

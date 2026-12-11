@@ -84,21 +84,31 @@ BrushOpts mobile_preset_options(int id,float size,Color color,bool erase) {
     o.erase=erase;
     return o;
 }
-bool mobile_brush_start(MobileDoc *m,int preset,float size,Color color,bool erase) {
+bool mobile_brush_start(MobileDoc *m,int preset,float size,Color color,bool erase,bool smart,float unit,double now) {
     mobile_brush_finish(m,false);
     if (!edit_layer(m,&m->input_space) || !isfinite(size)) return false;
     m->stroke_layer=m->doc->scene.active;
     m->stroke_frame=m->doc->scene.frame;
     bb_begin(&m->brush,mobile_preset_options(preset,size,color,erase));
+    smart_begin(&m->smart,smart&&!erase,unit,now);
     return true;
 }
-bool mobile_brush_sample(MobileDoc *m,float x,float y,float p) {
+bool mobile_brush_sample(MobileDoc *m,float x,float y,float p,double now) {
     if (!m->stroke_layer || !isfinite(x) || !isfinite(y) || !isfinite(p) ||
         fabsf(x)>1e5f || fabsf(y)>1e5f || arrlen(m->brush.pts)>=8192) return false;
     V2 local=mat_ap(m->input_space,v2(x,y));
     bb_add(&m->brush,local.x,local.y,CLAMP(p,0,1),0);
+    smart_sample(&m->smart,local,now);
     return true;
 }
+int mobile_smart_tick(MobileDoc *m,double now) {
+    SmartShape *s=&m->smart;
+    if(!m->stroke_layer||!s->enabled||s->attempted||s->count<2) return -1;
+    double wait=SMART_HOLD_MS-(now-s->moved_at);
+    if(wait>0) return (int)ceil(wait);
+    return smart_update(s,now)?0:-1;
+}
+
 bool mobile_brush_finish(MobileDoc *m,bool commit) {
     if (!m->stroke_layer) return false;
     Doc *d=m->doc; int f=m->stroke_frame;
@@ -111,6 +121,7 @@ bool mobile_brush_finish(MobileDoc *m,bool commit) {
     mobile_path_setup(m);
     hist_commit(d);
     Stroke st=bb_finish(&m->brush);
+    smart_apply(&m->smart,&st);
     Drawing *dr=doc_drawing_for_edit(d,l,f);
     arrput(dr->items,st);
     d->scene.len=MAX(d->scene.len,f);

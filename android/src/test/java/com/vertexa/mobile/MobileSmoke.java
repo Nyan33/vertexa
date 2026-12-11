@@ -296,6 +296,85 @@ public final class MobileSmoke extends Instrumentation {
         bmp.recycle();
         require(painted>100,"Nib preview was blank");
     }
+    private static float lineError(int[] packet) {
+        require(packet.length>12&&packet[0]==InkPath.STROKE,"Expected an ordinary round brush");
+        float a=Float.intBitsToFloat(packet[4]),b=Float.intBitsToFloat(packet[5]);
+        float endX=Float.intBitsToFloat(packet[packet.length-3]),endY=Float.intBitsToFloat(packet[packet.length-2]);
+        float dx=endX-a,dy=endY-b,len=(float)Math.hypot(dx,dy),max=0;
+        for(int i=4;i<packet.length;i+=3) {
+            float x=Float.intBitsToFloat(packet[i]),y=Float.intBitsToFloat(packet[i+1]);
+            max=Math.max(max,Math.abs((y-b)*dx-(x-a)*dy)/len);
+        }
+        return max;
+    }
+    private void smartDwell(MainActivity app) throws Exception {
+        AtomicReference<NativeDoc> doc=new AtomicReference<>();
+        AtomicReference<EditorCanvas> canvas=new AtomicReference<>();
+        AtomicReference<Throwable> fail=new AtomicReference<>();
+        float[] end=new float[2];
+        final int pen=MotionEvent.TOOL_TYPE_STYLUS;
+        try {
+            runOnMainSync(()->{
+                try {
+                    NativeDoc m=new NativeDoc();doc.set(m);
+                    EditorCanvas c=new EditorCanvas(app,m,new EditorCanvas.Events() {
+                        public void committed() {}
+                        public void rejected() { throw new AssertionError("Smart Shape ink rejected"); }
+                        public boolean playing() { return false; }
+                    });canvas.set(c);
+                    app.addContentView(c,new ViewGroup.LayoutParams(600,320)); // attached so View.post can fire
+                    c.measure(View.MeasureSpec.makeMeasureSpec(600,View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(320,View.MeasureSpec.EXACTLY));
+                    c.layout(0,0,600,320);c.refresh(NativeDoc.nInfo(m.h));
+                    c.brush(0,0xff603455,22,false,true);c.smartShape(true);
+                    float d=app.getResources().getDisplayMetrics().density;
+                    one(c,MotionEvent.ACTION_DOWN,0,pen,100,155,.13f);
+                    for(int i=1;i<=26;i++) {
+                        end[0]=100+9*i;end[1]=155+1.30f*d*(float)Math.sin(.41*i);
+                        one(c,MotionEvent.ACTION_MOVE,0,pen,end[0],end[1],.13f+.03f*i);
+                    }
+                    require(lineError(NativeDoc.nScene(m.h,1,true))>1,"Preview snapped without dwell");
+                    require(empty(m),"Snap must not create a key before UP");
+                } catch(Throwable t) { fail.set(t); }
+            });
+            if(fail.get()!=null) throw new AssertionError(fail.get());
+            SystemClock.sleep(800); // instrumentation thread only; no extra touch packets
+            runOnMainSync(()->{
+                try {
+                    NativeDoc m=doc.get(); EditorCanvas c=canvas.get();
+                    require(lineError(NativeDoc.nScene(m.h,1,true))<.015f,
+                            "Stationary hold did not preview on its own Handler timer");
+                    require(empty(m),"Timer committed before lifting");
+                    one(c,MotionEvent.ACTION_UP,0,pen,end[0],end[1],0);
+                    require(lineError(NativeDoc.nScene(m.h,1,false))<.015f,"Lift did not commit the preview geometry");
+                    require(NativeDoc.nUndo(m.h,false)&&empty(m)&&!NativeDoc.nUndo(m.h,false),
+                            "A snapped shape did not undo as one stroke");
+                    one(c,MotionEvent.ACTION_DOWN,0,pen,100,155,.24f);
+                    for(int i=1;i<=16;i++) one(c,MotionEvent.ACTION_MOVE,0,pen,100+11*i,155,.62f);
+                } catch(Throwable t) { fail.set(t); }
+            });
+            if(fail.get()!=null) throw new AssertionError(fail.get());
+            SystemClock.sleep(800);
+            runOnMainSync(()->{
+                try {
+                    require(NativeDoc.nScene(doc.get().h,1,true).length>0,"Cancel test lost the preview too soon");
+                    one(canvas.get(),MotionEvent.ACTION_CANCEL,0,pen,276,155,.62f);
+                    require(empty(doc.get())&&NativeDoc.nScene(doc.get().h,1,true).length==0,
+                            "Android cancel resurrected a snapped mark");
+                } catch(Throwable t) { fail.set(t); }
+            });
+            if(fail.get()!=null) throw new AssertionError(fail.get());
+        } finally {
+            runOnMainSync(()->{
+                if(canvas.get()!=null) {
+                    canvas.get().contacts.cancel();
+                    if(canvas.get().getParent() instanceof ViewGroup)
+                        ((ViewGroup)canvas.get().getParent()).removeView(canvas.get());
+                }
+                if(doc.get()!=null) doc.get().close();
+            });
+        }
+    }
     @Override public void onCreate(Bundle arg) { super.onCreate(arg);start(); }
     @Override public void onStart() {
         AtomicReference<Throwable> error=new AtomicReference<>();
@@ -308,6 +387,7 @@ public final class MobileSmoke extends Instrumentation {
                 try { ink(getTargetContext());demo();smallWorkspace(editor);brushPicker(editor); }
                 catch(Throwable failure) { error.set(failure); }
             });
+            if(error.get()==null) smartDwell(editor);
         } catch(Throwable failure) {
             error.set(failure);
         } finally {
@@ -318,7 +398,7 @@ public final class MobileSmoke extends Instrumentation {
         }
         Bundle result=new Bundle();
         if(error.get()==null) {
-            result.putString("stream","\nPASS: stylus down, history, pressure, palm/Cancel, eraser, Pen only, pinch, Undo/Redo, frames, VXA save/reopen, animated rig, Frame Picker, 240dp header, collapsed stepping, 300dp landscape dock, real categorized brush picker, nib pressure/cancel/save and visible swatches\n");
+            result.putString("stream","\nPASS: stylus down, history, pressure, palm/Cancel, eraser, Pen only, pinch, Undo/Redo, frames, VXA save/reopen, animated rig, Frame Picker, 240dp header, collapsed stepping, 300dp landscape dock, real categorized brush picker, nib pressure/cancel/save and visible swatches, Smart Shape hold without more touch and one Undo\n");
             finish(android.app.Activity.RESULT_OK,result);
         } else {
             result.putString("stream","\nFAIL: "+android.util.Log.getStackTraceString(error.get())+"\n");

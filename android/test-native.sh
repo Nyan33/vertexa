@@ -12,6 +12,9 @@ fi
 "${CC:-cc}" -std=gnu17 -O1 -g "${flags[@]}" -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I"$R/src" -I"$R/third_party" -I"$A/src/main/cpp" -DVX_ASSETS_DIR="\"$R/assets\"" \
     "$A/src/test/cpp/model_smoke.c" "$A/src/main/cpp/"{model,preview,platform}.c \
-    "$R/src/doc/"{doc,io,bitmap,text,rig_demo}.c "$R/src/brush/brush.c" "$R/src/assets.c" -lm \
+    "$R/src/doc/"{doc,io,bitmap,text,rig_demo}.c "$R/src/brush/brush.c" "$R/src/brush/smart_shape.c" "$R/src/assets.c" -lm \
     -o "$OUT/mobile-model"
-(cd "$OUT"; ./mobile-model)
+"${CC:-cc}" -std=gnu17 -O1 -g "${flags[@]}" -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -I"$R/src" -I"$R/third_party" "$R/tests/smart_shape.c" "$R/src/brush/"{smart_shape,brush}.c \
+    "$R/src/doc/doc.c" -lm -o "$OUT/smart-shape"
+(cd "$OUT"; ./mobile-model; ./smart-shape)

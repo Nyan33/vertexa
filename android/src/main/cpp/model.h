@@ -2,11 +2,13 @@
 #define VX_MOBILE_MODEL_H
 #include "doc/doc.h"
 #include "brush/brush.h"
+#include "brush/smart_shape.h"
 
 typedef struct {
     Doc *doc;
     History history;
     Builder brush;
+    SmartShape smart;
     Mat input_space;
     int stroke_layer, stroke_frame;
 } MobileDoc;
@@ -25,8 +27,10 @@ typedef struct {
 int mobile_preset_count(void);
 const MobileBrushPreset *mobile_preset(int id);
 BrushOpts mobile_preset_options(int id, float size, Color color, bool erase);
-bool mobile_brush_start(MobileDoc *m, int preset, float size, Color color, bool erase);
-bool mobile_brush_sample(MobileDoc *m, float x, float y, float pressure);
+bool mobile_brush_start(MobileDoc *m, int preset, float size, Color color, bool erase,
+                        bool smart, float unit, double now);
+bool mobile_brush_sample(MobileDoc *m, float x, float y, float pressure, double now);
+int mobile_smart_tick(MobileDoc *m, double now); // 0 snapped, positive ms remaining, -1 idle
 bool mobile_brush_finish(MobileDoc *m, bool commit);
 bool mobile_seek(MobileDoc *m, int frame);
 bool mobile_undo(MobileDoc *m, bool redo);

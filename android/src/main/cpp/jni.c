@@ -69,11 +69,19 @@ J(jintArray,nBrushPreview)(JNIEnv *e,jclass c,jint id) {
     mobile_brush_preview(id,&p);
     jintArray a=ints(e,p,(int)arrlen(p));arrfree(p);return a;
 }
-J(jboolean,nStart)(JNIEnv *e,jclass c,jlong h,jint preset,jfloat width,jint col,jboolean erase) {
-    return mobile_brush_start(doc(h),preset,width,color(col),erase);
+J(jboolean,nStart)(JNIEnv *e,jclass c,jlong h,jint preset,jfloat width,jint col,jboolean erase,
+                   jboolean smart,jfloat unit,jlong now) {
+    return mobile_brush_start(doc(h),preset,width,color(col),erase,smart,unit,(double)now);
 }
-J(jboolean,nSample)(JNIEnv *e,jclass c,jlong h,jfloat x,jfloat y,jfloat p) { return mobile_brush_sample(doc(h),x,y,p); }
-J(jboolean,nFinish)(JNIEnv *e,jclass c,jlong h,jboolean commit) { return mobile_brush_finish(doc(h),commit); }
+J(jboolean,nSample)(JNIEnv *e,jclass c,jlong h,jfloat x,jfloat y,jfloat p,jlong now) {
+    return mobile_brush_sample(doc(h),x,y,p,(double)now);
+}
+J(jint,nSmartTick)(JNIEnv *e,jclass c,jlong h,jlong now) { return mobile_smart_tick(doc(h),(double)now); }
+J(jboolean,nFinish)(JNIEnv *e,jclass c,jlong h,jboolean commit,jlong now) {
+    MobileDoc *m=doc(h);
+    if(commit) mobile_smart_tick(m,(double)now);
+    return mobile_brush_finish(m,commit);
+}
 J(jintArray,nScene)(JNIEnv *e,jclass c,jlong h,jint f,jboolean live) {
     int32_t *p=NULL;
     if (live) mobile_live(doc(h),&p); else mobile_scene(doc(h),f,&p);

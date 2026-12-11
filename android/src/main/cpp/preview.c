@@ -137,7 +137,11 @@ void mobile_live(MobileDoc *m,int32_t **p) {
     if (!m->stroke_layer || !m->brush.started) return;
     Stroke live;bb_live(&m->brush,&live);
     // An eraser preview is displayed as a cursor, not destructive paint.
-    if (!live.erase) stroke((Writer){p,m->doc},&live,(Space){.parent=mat_id(),.pose=mat_inv(m->input_space)});
+    if (!live.erase) {
+        Stroke snapped;bool fit=smart_stroke(&m->smart,&live,&snapped);
+        stroke((Writer){p,m->doc},fit?&snapped:&live,(Space){.parent=mat_id(),.pose=mat_inv(m->input_space)});
+        if(fit) arrfree(snapped.pts);
+    }
 }
 
 

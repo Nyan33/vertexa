@@ -26,7 +26,7 @@ mapfile -t sources < <(find "$A/src/main/java" -type f -name '*.java' | sort)
 mapfile -t classes < <(find "$BUILD/classes" -type f -name '*.class' | sort)
 "$TOOLS/d8" --min-api "$API" --lib "$PLATFORM_JAR" --output "$BUILD/dex" "${classes[@]}"
 core=("$R/src/doc/doc.c" "$R/src/doc/io.c" "$R/src/doc/bitmap.c" "$R/src/doc/text.c"
-      "$R/src/doc/rig_demo.c" "$R/src/brush/brush.c" "$R/src/assets.c")
+      "$R/src/doc/rig_demo.c" "$R/src/brush/brush.c" "$R/src/brush/smart_shape.c" "$R/src/assets.c")
 bridge=("$A/src/main/cpp/jni.c" "$A/src/main/cpp/preview.c" "$A/src/main/cpp/model.c" "$A/src/main/cpp/platform.c")
 for pair in arm64-v8a:aarch64-linux-android x86_64:x86_64-linux-android; do
     abi=${pair%:*}; target=${pair#*:}; clang="$TOOLCHAIN/$target$API-clang"

@@ -14,13 +14,13 @@ static void brushes(void) {
         if (p->options.tip!=TIP_ROUND) assert(preview[0]==6 && preview[4]==(p->options.tip==TIP_SQUARE));
         arrfree(preview);
         MobileDoc *m=mobile_create();
-        assert(mobile_brush_start(m,id,30,hex(0x541931),false));
-        assert(mobile_brush_sample(m,50,80,.1f) && !mobile_brush_finish(m,false));
+        assert(mobile_brush_start(m,id,30,hex(0x541931),false,false,1,0));
+        assert(mobile_brush_sample(m,50,80,.1f,0) && !mobile_brush_finish(m,false));
         assert(!mobile_undo(m,false));
         assert(!arrlen(doc_drawing_at(m->doc,doc_active(m->doc),1)->items));
-        assert(mobile_brush_start(m,id,30,hex(0x541931),false));
-        for (int i=0;i<8;i++) assert(mobile_brush_sample(m,30+10*i,70,.1f));
-        for (int i=8;i<17;i++) assert(mobile_brush_sample(m,30+10*i,70,.93f));
+        assert(mobile_brush_start(m,id,30,hex(0x541931),false,false,1,0));
+        for (int i=0;i<8;i++) assert(mobile_brush_sample(m,30+10*i,70,.1f,0));
+        for (int i=8;i<17;i++) assert(mobile_brush_sample(m,30+10*i,70,.93f,0));
         assert(mobile_brush_finish(m,true));
         Item *it=&doc_drawing_at(m->doc,doc_active(m->doc),1)->items[0];
         assert(it->tip==p->options.tip && it->angle==p->options.angle && col_rgb(it->color)==0x541931);
@@ -40,18 +40,35 @@ static void brushes(void) {
     assert(seen==7);
 }
 
+static void smart_hold(void) {
+    for(int enabled=0;enabled<=1;enabled++) {
+        MobileDoc *m=mobile_create();
+        assert(mobile_brush_start(m,0,20,hex(0x302342),false,enabled,1,100));
+        for(int i=0;i<30;i++)
+            assert(mobile_brush_sample(m,60+4*i,80+1.1f*sinf(i*.4f),.1f+i*.027f,100+10*i));
+        assert(mobile_smart_tick(m,869)==(enabled?1:-1));
+        assert(mobile_smart_tick(m,870)==(enabled?0:-1));
+        assert(!!m->smart.fit.kind==enabled);
+        assert(!arrlen(doc_drawing_at(m->doc,doc_active(m->doc),1)->items));
+        assert(mobile_brush_finish(m,true));
+        Item *stroke=&doc_drawing_at(m->doc,doc_active(m->doc),1)->items[0];
+        assert(!!(stroke->flags&ITF_LINEAR)==enabled);
+        assert(mobile_undo(m,false) && !mobile_undo(m,false));
+        mobile_destroy(m);
+    }
+}
 int main(void) {
-    brushes();
+    brushes();smart_hold();
     MobileDoc *m=mobile_create();
     assert(m && mobile_last_frame(m)==1);
-    assert(mobile_brush_start(m,0,20,hex(0x302342),false));
-    assert(mobile_brush_sample(m,50,50,.12f));
+    assert(mobile_brush_start(m,0,20,hex(0x302342),false,false,1,0));
+    assert(mobile_brush_sample(m,50,50,.12f,0));
     int32_t *p=NULL;
     mobile_scene(m,1,&p);
     assert(!p);
     mobile_live(m,&p);
     assert(arrlen(p)==7);arrfree(p);
-    for(int i=1;i<=16;i++) assert(mobile_brush_sample(m,50+i*10,50,.12f+i*.05f));
+    for(int i=1;i<=16;i++) assert(mobile_brush_sample(m,50+i*10,50,.12f+i*.05f,0));
     assert(mobile_brush_finish(m,true));
     Layer *l=doc_active(m->doc);
     Stroke *st=&doc_drawing_at(m->doc,l,1)->items[0];

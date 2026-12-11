@@ -49,7 +49,7 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
     private TextView undo, redo, play, frameStatus, drawing, erasing, penInput;
     private int brushColor=0xff302342, brushId, brushGroup=-1;
     private float brushWidth=16;
-    private boolean penOnly, erase, expanded=true, showAssets, landscape, compactHeader, shortLandscape, isPlaying;
+    private boolean penOnly, erase, smartShape, expanded=true, showAssets, landscape, compactHeader, shortLandscape, isPlaying;
     private File recent;
     private int visibleStart=1, cachedFrames=-1, cachedActive=-1, lastPainted=-1;
     private int[] keys=new int[0];
@@ -73,6 +73,7 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
         if(recent.isFile()&&recent.length()<64L*1024*1024) NativeDoc.nLoad(model.h,recent.toString());
         android.content.SharedPreferences settings=getPreferences(MODE_PRIVATE);
         penOnly=settings.getBoolean("penOnly",false);
+        smartShape=settings.getBoolean("smartShape",false);
         int last=settings.getInt("lastBrush",0);
         brushId=last>=0&&last<NativeDoc.nBrushCount()?last:0;
         if(state!=null) {
@@ -158,7 +159,7 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
         if(NativeDoc.nSeek(model.h,f)) { refresh(false);if(showAssets&&landscape) applyAssets(); }
     }
     private void setBrush() {
-        canvas.brush(brushId,brushColor,brushWidth,erase,penOnly);
+        canvas.brush(brushId,brushColor,brushWidth,erase,penOnly);canvas.smartShape(smartShape);
         String name=NativeDoc.nBrushName(brushId,false);
         drawing.setContentDescription(erase?"Draw with "+name:"Draw brush: "+name+"; tap to choose");
         state(drawing,!erase,true);state(erasing,erase,true);state(penInput,penOnly,true);
@@ -508,7 +509,8 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
     private void fileMenu() {
         beforeEdit();
         ArrayList<String> items=new ArrayList<>(Arrays.asList("New project","Open .vxa","Save a copy as .vxa","Open Mika rig demo",
-            canvas.showOnion?"Turn off onion skin":"Onion skin: previous frame","About this prototype"));
+            canvas.showOnion?"Turn off onion skin":"Onion skin: previous frame","About this prototype",
+            smartShape?"Smart Shape: On":"Smart Shape: Off"));
         if(compactHeader) {
             if(undo.isEnabled()) items.add("Undo");
             if(redo.isEnabled()) items.add("Redo");
@@ -527,7 +529,12 @@ public final class MainActivity extends Activity implements EditorCanvas.Events 
             } else if(i==1) choose(OPEN_PROJECT);
             else if(i==2) choose(SAVE_PROJECT);
             else if(i==4) { canvas.showOnion=!canvas.showOnion;refresh(false); }
-            else new AlertDialog.Builder(this).setTitle("Mobile prototype")
+            else if(i==6) {
+                smartShape=!smartShape;
+                getPreferences(MODE_PRIVATE).edit().putBoolean("smartShape",smartShape).apply();
+                canvas.smartShape(smartShape);
+                note(smartShape?"Smart Shape on. Draw and hold still to snap.":"Smart Shape off.");
+            } else new AlertDialog.Builder(this).setTitle("Mobile prototype")
                 .setMessage("Uses Vertexa's document, pen, timeline and rig code. Graphic switches and rig poses preview here. Editing bones and Warp, full desktop effects and audio playback are not in this Android build. Keep a copy of desktop projects.")
                 .setPositiveButton("OK",null).show();
         }).show();
