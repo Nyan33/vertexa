@@ -322,8 +322,13 @@ void rig_panel(Rect r) {
                 app_commit(); rig_target_put(d, sel, k); d->scene.len = MAX(d->scene.len, frame);
             }
             y += 31;
-            if (rig_button("ik-release-target", "Release to FK", x, y, w, can)) {
-                app_commit(); k.enabled = false; rig_target_put(d, sel, k);
+            if (rig_button("ik-match-release", "Match pose and release", x, y, w, can)) {
+                app_commit(); rig_target_release(d, sel, frame, true);
+                d->scene.len = MAX(d->scene.len, frame);
+            }
+            y += 31;
+            if (rig_button("ik-release-target", "Release to authored FK", x, y, w, can)) {
+                app_commit(); rig_target_release(d, sel, frame, false);
                 d->scene.len = MAX(d->scene.len, frame);
             }
             y += 31;
@@ -602,11 +607,9 @@ static void warp_panel(Rect r) {
     rig_caption(r,y,buf,C_TX2); y+=28;
     bool enabled=!app.playing && !st_cannot_edit();
     if (!w) {
-        Drawing *dr=l ? doc_drawing_at(d,l,frame) : NULL;
-        Key *k=l ? doc_key_for(l,frame) : NULL;
         float b[]={1e30f,1e30f,-1e30f,-1e30f};
         if (rig_button("warp-add","Fit grid to artwork",x,y,width,
-                enabled && arrlen(d->warps)<WARP_MAX_LAYERS && k && drawing_bounds(d,dr,frame-k->f,mat_id(),b,0))) {
+                enabled && arrlen(d->warps)<WARP_MAX_LAYERS && l && layer_frame_bounds(d,l,frame,mat_id(),b,0))) {
             float px=MAX(4.f,(b[2]-b[0])*.06f),py=MAX(4.f,(b[3]-b[1])*.06f);
             app_commit();
             warp_add(d,l->id,rect(b[0]-px,b[1]-py,b[2]-b[0]+px*2,b[3]-b[1]+py*2));

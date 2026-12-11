@@ -286,10 +286,122 @@ static void bone_corrective(void) {
 }
 
 
+// A face switch on one exposure may also share that drawing with a looping
+// prop, a play-once mouth and a held hand. Only the picked item may change.
+static void picker_preserves_other_clocks(void) {
+    Doc *d=doc_new();
+    int sym=doc_add_symbol(d,"Variants",SYM_GRAPHIC);
+    doc_symbol_tl(d,sym)->layers[0].len=8;
+    Layer *l=doc_active(d); l->len=22;
+    Drawing *dr=doc_drawing_at(d,l,1);
+    Item it={.kind=IT_INSTANCE,.sym=sym,.first=2,.loop=LOOP_SINGLE};
+    arrput(dr->items,it);
+    it.loop=LOOP_LOOP; arrput(dr->items,it);
+    it.loop=LOOP_ONCE; arrput(dr->items,it);
+    it.loop=LOOP_SINGLE; arrput(dr->items,it);
+    const int cuts[]={4,12,17}; // before and after the once-only clock ends
+    hist_commit(d);
+    for (int j=0;j<3;j++) assert(doc_pick_symbol_frame(d,l,cuts[j],0,j+3,true));
+    for (int f=1;f<=22;f++) {
+        Key *k=doc_key_for(l,f); Item *items=d->drawings[k->d].items;
+        int off=f-k->f;
+        assert(symbol_frame(d,&items[0],off)==(f<4?2:f<12?3:f<17?4:5));
+        assert(symbol_frame(d,&items[1],off)==f%8+1);
+        assert(symbol_frame(d,&items[2],off)==MIN(f+1,8));
+        assert(symbol_frame(d,&items[3],off)==2);
+    }
+    d=hist_undo(d); assert(arrlen(doc_active(d)->keys)==1);
+    doc_free(d);hist_clear();
+}
+
+static void move_exposure_independently(void) {
+    Doc *d=doc_new();
+    int sym=doc_add_symbol(d,"Animated eyes",SYM_GRAPHIC);
+    doc_symbol_tl(d,sym)->layers[0].len=8;
+    Layer *l=doc_active(d); l->len=16;
+    arrput(doc_drawing_at(d,l,1)->items, ((Item){.kind=IT_INSTANCE,.sym=sym,.first=2,.loop=LOOP_LOOP}));
+    strcpy(l->keys[0].label,"Face");
+    hist_commit(d);
+    doc_move_frames(d,&l,1,4,5,4);
+    Key *a=doc_key_at(l,1), *b=doc_key_at(l,8);
+    assert(a && b && a->d!=b->d && !strcmp(a->label,"Face") && !*b->label);
+    assert(symbol_frame(d,&d->drawings[b->d].items[0],0)==5);
+    assert(doc_pick_symbol_frame(d,l,8,0,7,true));
+    assert(d->drawings[a->d].items[0].loop==LOOP_LOOP);
+    doc_insert_key(d,&l,1,8,true);
+    int recycled=doc_new_drawing(d);
+    assert(recycled!=a->d && d->drawings[a->d].items[0].first==2);
+    d=hist_undo(d); assert(arrlen(doc_active(d)->keys)==1);
+    // Whole camera keys (not just frame numbers) move along with the character.
+    l=doc_add_layer(d,LT_CAMERA,"Camera"); l->len=12;
+    doc_insert_key(d,&l,1,4,false);
+    a=doc_key_at(l,4); a->cam[0]=45; a->cam[2]=1.5f; a->ease=EASE_CUSTOM; key_ease_custom_default(a);
+    Key original=*a; doc_move_frames(d,&l,1,4,4,3);
+    b=doc_key_at(l,7);assert(b && b->cam[0]==45 && b->cam[2]==1.5f && b->ease==original.ease && b->nez==original.nez);
+    assert(!memcmp(b->ez,original.ez,sizeof(b->ez)));
+    doc_free(d);hist_clear();
+}
+
+static void near_pose(Mat m, Mat n) {
+    near(m.a,n.a); near(m.b,n.b); near(m.c,n.c); near(m.d,n.d); near(m.tx,n.tx); near(m.ty,n.ty);
+}
+static void release_and_singularities(void) {
+    for (int match=0; match<=1; match++) for (int when=11;when<=14;when+=3) {
+        Doc *d=doc_new();
+        int root=rig_add_bone(d,0,v2(1,2),v2(11,2));
+        int a=rig_add_bone(d,root,v2(1,2),v2(11,2));
+        int b=rig_add_bone(d,a,v2(11,2),v2(18,3));
+        int hand=rig_add_bone(d,b,v2(18,3),v2(22,3));
+        rig_put_key(d,root,(RigKey){.frame=18,.angle=.6f,.offset={1,2}});
+        rig_put_key(d,b,(RigKey){.frame=18,.angle=-.8f,.offset={1,0}});
+        rig_target_put(d,b,(RigTargetKey){.frame=4,.position={12,2},.enabled=true,.flip=true});
+        rig_target_put(d,b,(RigTargetKey){.frame=14,.position={12,8},.enabled=true,.flip=true});
+        Warp *w=warp_add(d,doc_active(d)->id,rect(1,2,10,10));
+        assert(warp_set_corrective(d,w,(WarpCorrective){.driver=b,.angle=-1,.offset={{3,0}}}));
+        RigMatrix poses[15][RIG_MAX_BONES+1];
+        for (int f=1;f<=when;f++) rig_evaluate(d,f,poses[f]);
+        hist_commit(d);
+        assert(rig_target_release(d,b,when,match));
+        assert(!rig_target_release(d,b,when,match));
+        assert(!rig_target_at(&d->bones[b-1],when).enabled);
+        char err[128];
+        assert(doc_save(d,"rig-release.vxa"));
+        Doc *again=doc_load("rig-release.vxa",err,sizeof(err));assert(again);remove("rig-release.vxa");
+        RigMatrix now[RIG_MAX_BONES+1];
+        for (int f=1;f<=when;f++) {
+            rig_evaluate(again,f,now);
+            if (f<when || match) {
+                for (int j=1;j<=hand;j++) near_pose(now[j].posed,poses[f][j].posed);
+                near(warp_evaluate(again,&again->warps[0],f,now).offset[0].x,
+                     warp_evaluate(d,w,f,poses[f]).offset[0].x);
+            } else assert(hypotf(now[hand].posed.tx-poses[f][hand].posed.tx,
+                                 now[hand].posed.ty-poses[f][hand].posed.ty)>1);
+        }
+        doc_free(again);
+        d=hist_undo(d); assert(rig_target_at(&d->bones[b-1],when).enabled);
+        assert(arrlen(d->bones[b-1].targets)==2 && arrlen(d->bones[a-1].keys)==0);
+        doc_free(d); hist_clear();
+    }
+    // A pin at the shoulder of an already folded arm must not turn its elbow.
+    Doc *d=doc_new();
+    int a=rig_add_bone(d,0,v2(4,3),v2(10,11));
+    int b=rig_add_bone(d,a,v2(10,11),v2(4,3));
+    RigMatrix prior[RIG_MAX_BONES+1],now[RIG_MAX_BONES+1];
+    rig_evaluate(d,1,prior);
+    V2 tip=mat_ap(prior[b].posed,v2(d->bones[b-1].length,0));
+    rig_target_put(d,b,(RigTargetKey){.frame=1,.position=tip,.enabled=true});
+    rig_evaluate(d,1,now);
+    near_pose(prior[b].posed,now[b].posed);near_pose(prior[a].posed,now[a].posed);
+    doc_free(d);
+}
+
 int main(int argc, char **argv) {
     fk();
     ik_and_setup();
     switches();
+    picker_preserves_other_clocks();
+    move_exposure_independently();
+    release_and_singularities();
     warp_regression();
     target_regression();
     bone_corrective();

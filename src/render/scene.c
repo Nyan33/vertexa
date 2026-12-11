@@ -293,15 +293,6 @@ bool tl_hidden(Timeline *t, const Layer *l) {
     return false;
 }
 
-int symbol_frame(Doc *d, const Item *inst, int off) {
-    Symbol *s = doc_symbol(d, inst->sym);
-    if (!s) return 1;
-    int len = doc_symbol_len(d, inst->sym), first = CLAMP(inst->first, 1, len);
-    if (s->type == SYM_MOVIECLIP || inst->loop == LOOP_SINGLE) return first;
-    if (inst->loop == LOOP_ONCE) return MIN(first + off, len);
-    return ((first - 1 + off) % len + len) % len + 1;
-}
-
 // the colour effect in force: instances' effects concatenated down the symbol tree (child first)
 static float CXM[3] = {1, 1, 1}, CXA[3] = {0, 0, 0};
 static bool CX_ON;
@@ -858,8 +849,7 @@ bool item_bounds_m(Doc *d, const Item *it, int off, Mat m, float b[4], int depth
         for (ptrdiff_t li = 0; li < arrlen(t->layers); li++) {
             Layer *l = &t->layers[li];
             if (l->type == LT_FOLDER || tl_hidden(t, l)) continue;
-            Key *k = doc_key_for(l, f);
-            if (k && k->d >= 0) any |= drawing_bounds(d, &d->drawings[k->d], f - k->f, mm, b, depth + 1);
+            any |= layer_frame_bounds(d, l, f, mm, b, depth + 1);
         }
         return any;
     }
@@ -873,4 +863,41 @@ bool drawing_bounds(Doc *d, Drawing *dr, int off, Mat m, float b[4], int depth) 
     bool any = false;
     for (ptrdiff_t i = 0; dr && i < arrlen(dr->items); i++) if (!dr->items[i].erase) any |= item_bounds_m(d, &dr->items[i], off, m, b, depth);
     return any;
+}
+
+
+// Match the timeline sample, not just its previous drawing. A moving or
+// rotating Graphic can extend well beyond either key on an intermediate frame.
+bool layer_frame_bounds(Doc *d, Layer *l, int frame, Mat m, float b[4], int depth) {
+    Key *k = doc_key_for(l, frame);
+    if (!k || k->d < 0) return false;
+    Drawing *a = &d->drawings[k->d];
+    int off = frame-k->f, i = (int)(k-l->keys);
+    if (off && k->tw != TW_NONE && i+1 < arrlen(l->keys) && l->keys[i+1].d >= 0) {
+        Key *next = &l->keys[i+1];
+        Drawing *z = &d->drawings[next->d];
+        float t = key_ease(k, (float)off/(next->f-k->f));
+        const Item *ia = single_instance(a), *iz = single_instance(z);
+        if (k->tw == TW_CLASSIC && ia && iz && ia->kind == iz->kind) {
+            Item sample = *ia;
+            sample.m = mat_lerp(ia->m, iz->m, t);
+            return item_bounds_m(d, &sample, off, m, b, depth);
+        }
+        if (k->tw == TW_SHAPE) {
+            // Shape points are interpolated between the endpoint geometries.
+            // Include both drawings (symbols crossfade), plus overshooting ease.
+            float envelope[4] = {1e30f,1e30f,-1e30f,-1e30f};
+            bool any = drawing_bounds(d,a,0,m,envelope,depth);
+            any |= drawing_bounds(d,z,0,m,envelope,depth);
+            if (any) {
+                float extra=MAX(0.f, MAX(-t,t-1));
+                float dx=(envelope[2]-envelope[0])*extra, dy=(envelope[3]-envelope[1])*extra;
+                grow(b,v2(envelope[0]-dx,envelope[1]-dy));
+                grow(b,v2(envelope[2]+dx,envelope[3]+dy));
+            }
+            // Symbol-only drawings fall back to normal playback in shape_tween.
+            return drawing_bounds(d,a,off,m,b,depth) || any;
+        }
+    }
+    return drawing_bounds(d,a,off,m,b,depth);
 }

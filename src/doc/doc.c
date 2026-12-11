@@ -236,6 +236,15 @@ int doc_symbol_len(Doc *d, int id) {
     return m;
 }
 
+int symbol_frame(Doc *d, const Item *inst, int off) {
+    Symbol *s = doc_symbol(d, inst->sym);
+    if (!s) return 1;
+    int len = doc_symbol_len(d, inst->sym), first = CLAMP(inst->first, 1, len);
+    if (s->type == SYM_MOVIECLIP || inst->loop == LOOP_SINGLE) return first;
+    if (inst->loop == LOOP_ONCE) return MIN(first + off, len);
+    return ((first - 1 + off) % len + len) % len + 1;
+}
+
 /* ── document ── */
 
 static Layer make_layer(Doc *d, u8 type, const char *name);
@@ -619,6 +628,43 @@ void rig_evaluate(const Doc *d, int frame, RigMatrix *out) {
     }
 }
 
+bool rig_target_release(Doc *d, int lower, int frame, bool match_pose) {
+    if (frame < 1 || frame > RIG_MAX_KEYS || !rig_target_can_bind(d, lower)) return false;
+    const RigBone *b = &d->bones[lower - 1];
+    RigTargetKey release = rig_target_at(b, frame);
+    if (!release.enabled) return false;
+
+    // A disabled target is a step, not an interpolation endpoint. Ending a
+    // moving pin must not flatten the approach on already animated frames.
+    int i = rig_target_index(b, frame);
+    if (i && b->targets[i-1].enabled && b->targets[i-1].frame < frame-1) {
+        RigTargetKey prev = rig_target_at(b, frame-1);
+        if (prev.position.x != b->targets[i-1].position.x || prev.position.y != b->targets[i-1].position.y)
+            rig_target_put(d, lower, prev);
+    }
+
+    if (match_pose) {
+        RigMatrix pose[RIG_MAX_BONES + 1];
+        rig_evaluate(d, frame, pose);
+        int chain[] = {b->parent, lower};
+        for (int j = 0; j < 2; j++) {
+            int id = chain[j];
+            const RigBone *bone = &d->bones[id-1];
+            RigKey key = rig_key_at(bone, frame);
+            float diff = remainderf(rig_pose_angle(d,id,pose) - key.angle, 2*VX_PI);
+            if (fabsf(diff) < 1e-6f) continue;
+            // Do not change any original FK before release, even before the
+            // pin began. Offset and rotation use the same key track.
+            if (frame > 1 && !rig_has_key(bone, frame-1))
+                rig_put_key(d, id, rig_key_at(bone, frame-1));
+            key.angle += diff;
+            rig_put_key(d, id, key);
+        }
+    }
+    release.enabled = false;
+    return rig_target_put(d, lower, release);
+}
+
 int rig_add_bone(Doc *d, int parent, V2 origin, V2 tip) {
     int n = (int)arrlen(d->bones);
     if (n >= RIG_MAX_BONES || parent < 0 || parent > n) return 0;
@@ -649,14 +695,19 @@ bool rig_ik_init(const Doc *d, int bone, int frame, RigIK *ik) {
 
 bool rig_ik_solve(const RigIK *ik, V2 target, bool flip, RigKey *a, RigKey *b) {
     V2 p = mat_ap(ik->space, target);
-    float l1 = hypotf(ik->joint.x, ik->joint.y), l2 = ik->length;
-    float distance = hypotf(p.x, p.y);
+    double l1 = hypot(ik->joint.x, ik->joint.y), l2 = ik->length;
+    double distance = hypot(p.x, p.y);
     if (!isfinite(distance)) return false;
-    float d = CLAMP(distance, MAX(.0001f, fabsf(l1 - l2)), l1 + l2);
-    float link = atan2f(ik->joint.y, ik->joint.x);
-    float aim = distance > .0001f ? atan2f(p.y, p.x) : ik->rest_a + ik->a.angle + link;
-    float turn = acosf(CLAMP((d * d - l1 * l1 - l2 * l2) / (2 * l1 * l2), -1.0f, 1.0f)) * ik->bend * (flip ? -1 : 1);
-    float heading = aim - atan2f(l2 * sinf(turn), l1 + l2 * cosf(turn));
+    double d = CLAMP(distance, fabs(l1 - l2), l1 + l2);
+    double link = atan2(ik->joint.y, ik->joint.x);
+    double turn = acos(CLAMP((d*d - l1*l1 - l2*l2) / (2*l1*l2), -1.0, 1.0))
+                * ik->bend * (flip ? -1 : 1);
+    // At the shoulder the aim is undefined (an exactly folded equal-length
+    // arm can have ANY elbow direction). Preserve its existing upper heading
+    // instead of letting the sign of sin(pi) rotate the elbow arbitrarily.
+    double heading = ik->rest_a + ik->a.angle + link;
+    if (distance > MAX(1e-6, (l1 + l2) * 2e-7))
+        heading = atan2(p.y, p.x) - atan2(l2*sin(turn), l1 + l2*cos(turn));
     *a = ik->a; *b = ik->b;
     a->angle += remainderf(heading - link - ik->rest_a - a->angle, 2 * VX_PI);
     b->angle += remainderf(link + turn - ik->rest_b - b->angle, 2 * VX_PI);
@@ -1005,6 +1056,17 @@ bool doc_can_pick_symbol_frame(Doc *d, Layer *l, int frame, int item, bool auto_
     return s && s->type == SYM_GRAPHIC;
 }
 
+// A held drawing split in two now has a new local frame zero. Preserve the
+// clock of each animated Graphic when making the independent exposure.
+static void continue_graphics(Doc *d, Drawing *split, int elapsed, int except) {
+    for (int i = 0; i < arrlen(split->items); i++) {
+        Item *other = &split->items[i];
+        if (i == except || other->kind != IT_INSTANCE || other->loop == LOOP_SINGLE) continue;
+        const Symbol *sym = doc_symbol(d, other->sym);
+        if (sym && sym->type == SYM_GRAPHIC) other->first = symbol_frame(d, other, elapsed);
+    }
+}
+
 bool doc_pick_symbol_frame(Doc *d, Layer *l, int frame, int item, int variant, bool auto_key) {
     if (!doc_can_pick_symbol_frame(d, l, frame, item, auto_key)) return false;
     Key *k = doc_key_for(l, frame);
@@ -1012,10 +1074,13 @@ bool doc_pick_symbol_frame(Doc *d, Layer *l, int frame, int item, int variant, b
     if (variant < 1 || variant > doc_symbol_len(d, it->sym)) return false;
     // Make the held drawing independent; instance and library definition remain separate.
     if (auto_key && k->f != frame) {
+        int elapsed = frame - k->f;
         Layer *one[] = {l};
         doc_insert_key(d, one, 1, frame, false);
         k = doc_key_at(l, frame);
-        it = &d->drawings[k->d].items[item];
+        Drawing *split = &d->drawings[k->d];
+        continue_graphics(d, split, elapsed, item);
+        it = &split->items[item];
     } else if (it->first == variant && it->loop == LOOP_SINGLE) return false;
     it->first = variant;
     it->loop = LOOP_SINGLE;
@@ -1098,7 +1163,7 @@ Doc *hist_redo(Doc *d) { return swap_to(d, &H->redo, &H->undo); }
 
 /* ── moving frames and layers (timeline drag and drop) ── */
 
-typedef struct { int d; u8 tw; bool start, frame; char label[32]; } Cell;   // one frame of a layer
+typedef struct { int key, elapsed; bool start, frame; } Cell;   // one frame of a layer
 
 // the frames f0..f1 of each layer move by df, as in Flash: keys in the block go along (with their tweens
 // and labels), keys they land on are replaced, and the frames they leave continue the key before them
@@ -1114,37 +1179,43 @@ void doc_move_frames(Doc *d, Layer **ls, int n, int f0, int f1, int df) {
             Key *key = &l->keys[k];
             int e = doc_span_end(l, (int)k);
             for (int f = key->f; f <= e && f <= NL; f++) {
-                c[f] = (Cell){key->d, key->tw, f == key->f, true, {0}};
-                if (f == key->f) memcpy(c[f].label, key->label, sizeof(c[f].label));
+                c[f] = (Cell){(int)k, f-key->f, f == key->f, true};
             }
         }
         Cell *blk = malloc(sizeof(Cell) * (size_t)bn);
         memcpy(blk, c + f0, sizeof(Cell) * (size_t)bn);
         blk[0].start = true;
         // leave the block: those frames continue the key before it
-        for (int f = f0; f <= b1; f++) c[f] = (Cell){f == 1 ? -1 : 0, 0, f == 1, true, {0}};
+        for (int f = f0; f <= b1; f++) c[f] = (Cell){-1, 0, f == 1, true};
         for (int j = 0; j < bn; j++) c[f0 + df + j] = blk[j];
         free(blk);
         // no holes: frames before the block that didn't exist continue the key before them
         int last = 0;
         for (int f = 1; f <= NL; f++) if (c[f].frame) last = f;
-        for (int f = 1; f <= last; f++) if (!c[f].frame) c[f] = (Cell){f == 1 ? -1 : 0, 0, f == 1, true, {0}};
-        // drawings no key shows any more are freed
-        int *before = NULL;
-        for (ptrdiff_t k = 0; k < arrlen(l->keys); k++) if (l->keys[k].d >= 0) arrput(before, l->keys[k].d);
-        arrsetlen(l->keys, 0);
+        for (int f = 1; f <= last; f++) if (!c[f].frame) c[f] = (Cell){-1, 0, f == 1, true};
+        Key *moved = NULL;
         for (int f = 1; f <= last; f++) {
             if (!c[f].start) continue;
-            Key k = {.f = f, .d = c[f].d, .tw = c[f].tw};
-            memcpy(k.label, c[f].label, sizeof(k.label));
-            arrput(l->keys, k);
+            Key k = c[f].key >= 0 ? l->keys[c[f].key] : (Key){.d=-1};
+            k.f = f; // retain the actual camera, easing and label of a moved key
+            if (c[f].elapsed) {
+                k.label[0] = 0; // the original label stays with its own start
+                if (k.d >= 0) {
+                    // A fragment of a held cell becomes a separate drawing.
+                    // Otherwise a later switch/edit/clear can mutate its source.
+                    k.d = doc_clone_drawing(d, k.d);
+                    continue_graphics(d, &d->drawings[k.d], c[f].elapsed, -1);
+                }
+            }
+            arrput(moved, k);
         }
-        for (ptrdiff_t b = 0; b < arrlen(before); b++) {
+        for (int j = 0; j < arrlen(l->keys); j++) if (l->keys[j].d >= 0) {
             bool kept = false;
-            for (ptrdiff_t k = 0; k < arrlen(l->keys) && !kept; k++) kept = l->keys[k].d == before[b];
-            if (!kept) d->drawings[before[b]].used = false;
+            for (int k = 0; k < arrlen(moved) && !kept; k++) kept = moved[k].d == l->keys[j].d;
+            if (!kept) d->drawings[l->keys[j].d].used = false;
         }
-        arrfree(before);
+        arrfree(l->keys);
+        l->keys = moved;
         l->len = MAX(1, last);
         free(c);
     }

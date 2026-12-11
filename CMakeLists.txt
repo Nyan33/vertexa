@@ -122,4 +122,13 @@ if(VX_INPUT_TESTS)
     target_link_options(rig_test PRIVATE -static)
     target_link_libraries(rig_test PRIVATE m)
     add_test(NAME character_rig COMMAND rig_test)
+
+    add_executable(rig_editor_test tests/rig_editor.c src/app/rig.c src/app/trim.c
+        src/app/export.c src/render/scene.c src/doc/doc.c src/geom/geom.c src/geom/cutter.c src/brush/brush.c)
+    target_include_directories(rig_editor_test PRIVATE src third_party)
+    target_compile_definitions(rig_editor_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(rig_editor_test PRIVATE -O2 -flto -fwhole-program)
+    target_link_options(rig_editor_test PRIVATE -flto -static)
+    target_link_libraries(rig_editor_test PRIVATE m)
+    add_test(NAME rig_editor COMMAND rig_editor_test)
 endif()

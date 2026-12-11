@@ -77,7 +77,18 @@ static bool target_ok(const Item *it) {
     return true;
 }
 
-static bool bounds_of(const Item *it, float b[4]) { b[0] = b[1] = 1e30f; b[2] = b[3] = -1e30f; return item_bounds_m(app.doc, it, 0, mat_id(), b, 0); }
+static int exposure_offset(Layer *l) {
+    int f = doc_tl(app.doc)->frame;
+    Key *k = l ? doc_key_for(l, f) : NULL;
+    return k ? f-k->f : 0;
+}
+static bool bounds_at(const Item *it, int off, float b[4]) {
+    b[0] = b[1] = 1e30f; b[2] = b[3] = -1e30f;
+    return item_bounds_m(app.doc, it, off, mat_id(), b, 0);
+}
+static bool bounds_of(const Item *it, float b[4]) {
+    return bounds_at(it, exposure_offset(doc_active(app.doc)), b);
+}
 static void grow(float b[4], const float c[4]) { b[0] = MIN(b[0], c[0]); b[1] = MIN(b[1], c[1]); b[2] = MAX(b[2], c[2]); b[3] = MAX(b[3], c[3]); }
 
 static Item section_piece(Drawing *dr, Section s) {
@@ -101,7 +112,7 @@ static bool sel_bounds(Drawing *dr, float b[4]) {
     return any;
 }
 
-static int hit_item(Drawing *dr, V2 p) {
+static int hit_item_at(Drawing *dr, V2 p, int off) {
     if (!dr) return -1;
     float tol = 3 * st_unit();
     for (ptrdiff_t k = arrlen(dr->items) - 1; k >= 0; k--) {
@@ -109,10 +120,14 @@ static int hit_item(Drawing *dr, V2 p) {
         if (!target_ok(it)) continue;
         if (item_placed(it)) {
             float b[4];
-            if (bounds_of(it, b) && p.x >= b[0] - tol && p.y >= b[1] - tol && p.x <= b[2] + tol && p.y <= b[3] + tol) return (int)k;
+            if (bounds_at(it, off, b) && p.x >= b[0] - tol && p.y >= b[1] - tol && p.x <= b[2] + tol && p.y <= b[3] + tol) return (int)k;
         } else if (item_hit(it, p, tol)) return (int)k;
     }
     return -1;
+}
+
+static int hit_item(Drawing *dr, V2 p) {
+    return hit_item_at(dr, p, exposure_offset(doc_active(app.doc)));
 }
 
 // look on other unlocked, visible layers too; switches the active layer when something is found there
@@ -125,7 +140,7 @@ static int hit_any_layer(V2 p) {
         Layer *l = &t->layers[li];
         if (l->id == t->active || l->type == LT_FOLDER || doc_hidden(d, l) || doc_locked(d, l)) continue;
         Drawing *dr = doc_drawing_at(d, l, t->frame);
-        int h = hit_item(dr, p);
+        int h = hit_item_at(dr, p, exposure_offset(l));
         if (h >= 0) { t->active = l->id; select_clear(); SL.drawing = drawing_index(dr); return h; }
     }
     return -1;
@@ -318,10 +333,7 @@ static void enter_instance(Drawing *dr, int k) {
     Doc *d = app.doc;
     int sym = it->sym;
     Mat m = it->m;
-    int parent_frame = doc_tl(d)->frame;
-    Layer *l = doc_active(d);
-    Key *key = l ? doc_key_for(l, parent_frame) : NULL;
-    int displayed = symbol_frame(d, it, key ? parent_frame - key->f : 0);
+    int displayed = symbol_frame(d, it, exposure_offset(doc_active(d)));
     int level = d->nedit;
     select_clear();
     doc_enter_symbol(d, sym, m);
@@ -1150,7 +1162,7 @@ void select_break_apart(void) {
         Item inst = dr->items[at];
         if (inst.kind != IT_INSTANCE) { arrput(newsel, at); continue; }
         Timeline *t = doc_symbol_tl(d, inst.sym);
-        int f = symbol_frame(d, &inst, 0);
+        int f = symbol_frame(d, &inst, exposure_offset(doc_active(d)));
         Item *out = NULL;
         for (ptrdiff_t li = arrlen(t ? t->layers : NULL) - 1; li >= 0; li--) {
             Layer *l = &t->layers[li];

@@ -193,6 +193,8 @@ bool rig_put_key(Doc *d, int bone, RigKey k);
 bool rig_remove_key(Doc *d, int bone, int frame);
 bool rig_target_can_bind(const Doc *d, int lower);
 bool rig_target_put(Doc *d, int lower, RigTargetKey k);
+// End the pin without rewriting its approach. Optionally bake the evaluated arm on release.
+bool rig_target_release(Doc *d, int lower, int frame, bool match_pose);
 bool rig_target_remove(Doc *d, int lower, int frame);
 bool rig_target_has_key(const RigBone *b, int frame);
 RigTargetKey rig_target_at(const RigBone *b, int frame);
@@ -210,6 +212,7 @@ void doc_enter_symbol(Doc *d, int id, Mat m);
 Mat doc_edit_matrix(Doc *d);                   // editing space -> scene space
 void doc_exit_symbol(Doc *d);                 // one level up
 int doc_symbol_len(Doc *d, int id);
+int symbol_frame(Doc *d, const Item *inst, int off);
 const char *doc_symbol_frame_label(Doc *d, int id, int frame);
 // Set one graphic instance. Auto Key splits an ordinary held exposure, not a tween.
 bool doc_can_pick_symbol_frame(Doc *d, Layer *l, int frame, int item, bool auto_key);

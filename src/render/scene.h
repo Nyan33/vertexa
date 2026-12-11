@@ -47,7 +47,7 @@ void frame_passes(Frame *F, PipeSet *ps, const float clear[4]);
 // document rendering
 void render_timeline(Frame *F, Doc *d, Timeline *t, int frame, Mat m, float alpha, Color tint, int depth, bool export_mode);
 void render_items(Frame *F, Doc *d, Drawing *dr, int off, Mat m, float alpha, Color tint, int depth);
-int symbol_frame(Doc *d, const Item *inst, int off);
+bool layer_frame_bounds(Doc *d, Layer *l, int frame, Mat m, float b[4], int depth);
 bool drawing_bounds(Doc *d, Drawing *dr, int off, Mat m, float b[4], int depth);   // b: x0, y0, x1, y1 (grown)
 bool item_bounds_m(Doc *d, const Item *it, int off, Mat m, float b[4], int depth);
 Layer *tl_layer(Timeline *t, int id);

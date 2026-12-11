@@ -161,11 +161,9 @@ bool export_clip_bounds(Doc *d, const ClipSrc *cs, int n, float b[4]) {
                 for (int li = 0; li < arrlen(t->layers); li++) {
                     Layer *l = &t->layers[li];
                     if (l->type == LT_FOLDER || l->type == LT_AUDIO || l->type == LT_CAMERA || l->type == LT_GUIDE || tl_hidden(t, l)) continue;
-                    Key *k = doc_key_for(l, f);
-                    if (!k || k->d < 0 || f > l->len) continue;
                     int bone = rig_layer_bone(t, l, (int)arrlen(d->bones));
                     float box[] = {1e30f, 1e30f, -1e30f, -1e30f};
-                    if (drawing_bounds(d, &d->drawings[k->d], f - k->f, pose[bone].delta, box, 0)) {
+                    if (layer_frame_bounds(d, l, f, pose[bone].delta, box, 0)) {
                         WarpKey warp = warp_evaluate(d,warp_find(d,l->id),f,pose);
                         float pad = warp_max_offset(&warp);
                         b[0]=MIN(b[0],box[0]-pad); b[1]=MIN(b[1],box[1]-pad);

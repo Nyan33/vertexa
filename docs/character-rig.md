@@ -28,7 +28,7 @@ Use **Save As** for an experimental copy of an existing project.
   whole-layer binding, keep artwork in rest space, and evaluate pose transforms at render time.
 - [Bone tools](https://www.lostmarble.com/moho/manual/bone_tools.html): keep rest setup separate from animation; use rigid drawing attachments and bake a simple IK drag into pose keys.
 - [Adobe Animate symbol instances](https://helpx.adobe.com/animate/desktop/multimedia-and-video/symbol-instances.html): use the symbol's timeline for hand-drawn variants and switch frames per instance.
-- [Smart Bones and Vitruvian Bones](https://moho.lostmarble.com/pages/features): corrective drawings and weighted deformation are future extensions, not part of this build.
+- [Smart Bones and Vitruvian Bones](https://moho.lostmarble.com/pages/features): the angle-driven Warp described below is supported; weighted deformation is not.
 
 ## Smoke test
 
@@ -41,17 +41,17 @@ rotate the root. The layer should follow. Undo once to restore the previous pose
 
 This uses normal Graphic symbols, following [Adobe Animate's Frame Picker](https://helpx.adobe.com/animate/desktop/multimedia-and-video/symbol-instances.html#framepicker). Each drawing lives on a key on the **symbol's own timeline**. F8 makes a Graphic symbol from selected art. Double-click it to edit the frame currently playing; use the timeline to add drawings, and name their keys under Properties → Label. Keep the artwork aligned to the same point inside the symbol (for example the wrist).
 
-On the **parent timeline**, stop playback, choose **V**, click the instance, and open **Properties → Frame Picker**. Click a drawing preview to hold that frame. With **Auto Key** on, the switch starts at the playhead and does not change previous frames. Turn Auto Key off to edit the whole current exposure. Auto Key deliberately does not split a tween; choose a tween key or turn it off. A symbol can be used by multiple instances without synchronizing their choices. The existing Loop and Play once modes are unchanged.
+On the **parent timeline**, stop playback, choose **V**, click the instance, and open **Properties → Frame Picker**. Click a drawing preview to hold that frame. With **Auto Key** on, the switch starts at the playhead and does not change previous frames or restart other looping/once-only Graphics on that layer. Turn Auto Key off to edit the whole current exposure. Auto Key deliberately does not split a tween; choose a tween key or turn it off. A symbol can be used by multiple instances without synchronizing their choices. The existing Loop and Play once modes are unchanged.
 
 The sample's eyes blink at frames 19–21, the mouth opens at 15–23, and the hand closes at 33–41. All three are independently editable Graphic symbols, each with named choices.
 
 ## Edit bones and set poses
 
 - **M → Setup:** select a bone and drag its joint or tip. A connected child follows the edited tip; unattached children preserve their rest locations during tip edits. Before adding pose keys, use **Change parent** in the Rig panel. This preserves bone positions and layer bindings, and will not let you make a cycle.
-- **M → IK Pose:** drag the lower bone of a two-bone chain to place its tip (drag the forearm in the demo; **Shift** flips the elbow). The result keys the two bones in one undo step. This is a pose tool, not a persistent target or foot lock between keyframes.
+- **M → IK Pose:** drag the lower bone of a two-bone chain to place its tip (drag the forearm in the demo; **Shift** flips the elbow). The result keys the two bones in one undo step. Without a pin, this drag bakes the pose; see Persistent IK below for a hand or foot lock.
 - **Key whole pose** snapshots all bones at this frame. **Key whole rest pose** is a quick way to get the rest pose at a new frame.
 
-The bones use rigid layer binding. Warp (below) adds non-destructive layer deformation, not weighted binding or angle-driven corrective drawings.
+The bones use rigid layer binding. Warp (below) adds non-destructive layer deformation, without weighted binding. Its optional bone-angle correction is described below.
 
 ## Warp Deformer
 
@@ -68,7 +68,7 @@ This initial implementation has one 3×3 grid per drawable scene layer. It does 
 
 ## Persistent IK target
 
-The original **IK Pose** drag still writes ordinary bone keys when no target is active. To plant a hand or foot, select the lower bone of its two-bone chain in **M → IK Pose** and choose **Pin current tip**. A purple diamond appears in scene space. Move the body and scrub: the solver keeps the tip at the same spot even between animation keys, as long as it is in reach. Drag the diamond to animate the target itself; use **Key held position** before moving it at a later frame if you want it to stay put up to that frame. **Flip bend** changes the elbow/knee side. **Release to FK** returns control to the regular pose keys at the current frame. Author a matching FK key there if you need a seamless release.
+The original **IK Pose** drag still writes ordinary bone keys when no target is active. To plant a hand or foot, select the lower bone of its two-bone chain in **M → IK Pose** and choose **Pin current tip**. A purple diamond appears in scene space. Move the body and scrub: the solver keeps the tip at the same spot even between animation keys, as long as it is in reach. Drag the diamond to animate the target itself; use **Key held position** before moving it at a later frame if you want it to stay put up to that frame. **Flip bend** changes the elbow/knee side. **Match pose and release** keeps the displayed bend and keys it as FK on the release frame. **Release to authored FK** instead returns to your existing pose keys, even when that means a jump. Both leave earlier target motion intact.
 
 Separate chains can have separate targets, but two chains cannot share a bone. The constraint locks position, not the wrist/ankle's rotation.
 
@@ -81,3 +81,10 @@ To author one, make or select a Warp grid on the artwork layer. In **M → Pose*
 In the Mika demo, try frames **24–42**: the torso shifts but the wrist stays at its scene-space target. Select **Sleeve - upper arm** to see how its grid follows the forearm angle. At frame **43**, the arm returns to its normal pose track. The hair demo is unchanged.
 
 Target tracks and active bone-driven corrections use .vxa format **9**. Projects without them still save as v6, v7, or v8 as before.
+
+### Timeline scope
+
+Dragging a fragment of a held drawing creates an independent exposure: editing
+or clearing the copy does not change the original. Ordinary layer frame edits
+(including F5) affect the selected artwork layers, not scene-level bone, IK or
+Warp tracks. This is not a whole-scene retiming command.
