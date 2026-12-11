@@ -207,14 +207,34 @@ void app_export_preset(int i) {
     app_toast("Exported %s", app.presets[i].name);
 }
 
+// A portable brush pack can put its named PNG assets next to the .vxbrush file.
+static bool preset_asset(const char *path, char name[48], bool tip) {
+    if (!name[0]) return true;
+    if ((tip ? tipimg_find(name) : texture_find(name)) >= 0) return true;
+    if (strpbrk(name, "\\/:*?\"<>|") || !strcmp(name, ".") || !strcmp(name, "..")) return false;
+    size_t dir = 0;
+    for (size_t i = 0; path[i]; i++) if (path[i] == '/' || path[i] == '\\') dir = i + 1;
+    char png[1200], installed[48];
+    if (dir >= sizeof(png)) return false;
+    int n = snprintf(png, sizeof(png), "%.*s%s.png", (int)dir, path, name);
+    if (n < 0 || (size_t)n >= sizeof(png)) return false;
+    if (!(tip ? tipimg_import(png, installed, sizeof(installed)) : texture_import(png, installed, sizeof(installed)))) return false;
+    snprintf(name, 48, "%s", installed);
+    return true;
+}
+
 static bool import_vxbrush(const char *path) {
     FILE *f = plat_fopen(path, "rb");
     if (!f) { app_toast("Couldn't open the brush file"); return false; }
     char line[1024];
     int first = -1, n = 0;
+    bool missing = false;
     while (fgets(line, sizeof(line), f)) {
         BrushPreset p;
         if (line[0] == '#' || !parse_preset(line, &p)) continue;
+        if (!preset_asset(path, p.texture, false)) missing = true;
+        if (p.img_mode && !preset_asset(path, p.tip_image, true)) missing = true;
+        if (p.dual_on && !preset_asset(path, p.dual_image, true)) missing = true;
         char name[48];
         app_brush_name(name, sizeof(name), p.name);
         memcpy(p.name, name, sizeof(name));
@@ -227,8 +247,9 @@ static bool import_vxbrush(const char *path) {
     app_apply_preset(first);
     app.right_tab = 0;
     if (!app_tool_paints(app.tool) || app.tool == 'E') app.tool = 'B';
-    if (n > 1) app_toast("Imported %d brushes", n);
-    else app_toast("Imported %s", app.presets[first].name);
+    const char *suffix = missing ? " (some brush images missing)" : "";
+    if (n > 1) app_toast("Imported %d brushes%s", n, suffix);
+    else app_toast("Imported %s%s", app.presets[first].name, suffix);
     return true;
 }
 
@@ -588,7 +609,7 @@ static void open_dialog(void) {
 static void import_dialog(int kind) {
     char path[512];
     if (kind == 0 && plat_open_dialog(path, sizeof(path), "Flash / Animate documents", "*.fla;*.xfl")) app_open_path(path);
-    if (kind == 1 && plat_open_dialog(path, sizeof(path), "Brushes (Vertexa, Clip Studio Paint)", "*.vxbrush;*.sut")) app_open_path(path);
+    if (kind == 1 && plat_open_dialog(path, sizeof(path), "Brushes (Vertexa, Clip Studio Paint)", "*.vxbrush;*.sut;*.sutg")) app_open_path(path);
     if (kind == 2 && plat_open_dialog(path, sizeof(path), "Sound files", "*.wav;*.mp3;*.ogg")) app_open_path(path);
     if (kind == 3 && plat_open_dialog(path, sizeof(path), "Images", "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tga;*.psd")) app_open_path(path);
 }

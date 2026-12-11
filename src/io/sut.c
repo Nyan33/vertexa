@@ -137,6 +137,11 @@ static Curve csp_curve(const Effector *e) {
 
 typedef struct { char name[64]; long long variant; } NodeRef;
 
+enum {
+    PART_TIP = 1, PART_TEXTURE = 2, PART_SPRAY = 4, PART_MIX = 8,
+    PART_THUMBNAIL = 16, PART_DUAL = 32, PART_DYNAMICS = 64
+};
+
 // what of a name the interface can show: characters without a glyph (Japanese, Chinese...) are left out,
 // then brackets left empty and loose spaces; "" if nothing is left
 static void shown_name(const char *s, char *out, int cap) {
@@ -191,19 +196,16 @@ static bool tip_image(sqlite3 *db, const u8 *pattern, int plen, const char *brus
     sqlite3_stmt *st = NULL;
     bool ok = false;
     if (SQ.prepare_v2(db, "SELECT CatalogPath, FileData FROM MaterialFile", -1, &st, NULL) || !st) return false;
-    for (int pass = 0; pass < 2 && !ok; pass++) {   // the one the brush names, else any
-        while (!ok && SQ.step(st) == SQ_ROW) {
-            const unsigned char *cp = SQ.column_text(st, 0);
-            if (!pass && (!cp || !cp[0] || !strstr(want, (const char *)cp))) continue;
-            const u8 *data = SQ.column_blob(st, 1);
-            int n = SQ.column_bytes(st, 1);
-            u32 size = 0;
-            const u8 *png = data ? tar_find(data, n, "thumbnail/thumbnail.png", &size) : NULL;
-            if (png && size > 8) ok = tipimg_add(brush, png, size, name, cap);
-        }
-        if (!ok) { SQ.finalize(st); st = NULL; if (SQ.prepare_v2(db, "SELECT CatalogPath, FileData FROM MaterialFile", -1, &st, NULL) || !st) break; }
+    while (!ok && SQ.step(st) == SQ_ROW) {
+        const unsigned char *cp = SQ.column_text(st, 0);
+        if (!cp || !cp[0] || !strstr(want, (const char *)cp)) continue;
+        const u8 *data = SQ.column_blob(st, 1);
+        int n = SQ.column_bytes(st, 1);
+        u32 size = 0;
+        const u8 *png = data ? tar_find(data, n, "thumbnail/thumbnail.png", &size) : NULL;
+        if (png && size > 8) ok = tipimg_add(brush, png, size, name, cap);
     }
-    if (st) SQ.finalize(st);
+    SQ.finalize(st);
     return ok;
 }
 
@@ -218,7 +220,8 @@ static bool read_variant(sqlite3 *db, long long id, BrushPreset *p, u32 *approx)
         int len;
         const u8 *b;
         p->size = clampf(roundf(num(&r, "BrushSize", 10)), 1, 400);
-        p->smoothing = 50;
+        p->smoothing = num(&r, "BrushUseRevision", 0) != 0
+            ? clampf(num(&r, "BrushRevision", 50), 0, 100) : 0;
         Effector e;
         b = blob(&r, "BrushSizeEffector", &len);
         bool eff = effector(b, len, &e);
@@ -238,16 +241,21 @@ static bool read_variant(sqlite3 *db, long long id, BrushPreset *p, u32 *approx)
         bool in = num(&r, "BrushUseIn", 0) != 0, out = num(&r, "BrushUseOut", 0) != 0;
         p->taper_s = in ? 50 : 0; p->taper_e = out ? 50 : 0;
         p->opacity = clampf(roundf(num(&r, "Opacity", 100)), 1, 100);
+        b = blob(&r, "BrushOpacityEffector", &len);
+        Effector opacity;
+        if ((effector(b, len, &opacity) && opacity.inputs) || num(&r, "BrushFlow", 100) != 100 ||
+            (eff && (e.inputs & (IN_VELOCITY | IN_RANDOM)))) *approx |= PART_DYNAMICS;
         p->fit = p->smoothing; p->tex_density = 60; p->tex_scale = 100;
         // an image tip: stamped (turned across the line, as feathers and leaves are), or laid along it (ribbon)
         const u8 *pat = num(&r, "BrushUsePatternImage", 0) != 0 ? blob(&r, "BrushPatternImageArray", &len) : NULL;
         if (pat && len > 0) {
             u8 *copy = malloc((size_t)len);
-            memcpy(copy, pat, (size_t)len);
+            if (copy) memcpy(copy, pat, (size_t)len);
             int plen = len;
             char base[64];
             snprintf(base, sizeof(base), "%s", p->name[0] ? p->name : "CSP tip");
-            if (tip_image(db, copy, plen, base, p->tip_image, sizeof(p->tip_image))) {
+            if (copy && tip_image(db, copy, plen, base, p->tip_image, sizeof(p->tip_image))) {
+                if (plen >= 8 && be32(copy + 4) > 1) *approx |= PART_TIP;
                 float rot = num(&r, "BrushRotation", 0);
                 float across = fabsf(fmodf(fabsf(rot), 180) - 90);   // 0: square to the line
                 p->img_mode = num(&r, "BrushRibbon", 0) != 0 && across > 30 ? IMG_ALONG : IMG_STAMPS;
@@ -276,8 +284,8 @@ static bool read_variant(sqlite3 *db, long long id, BrushPreset *p, u32 *approx)
                     if (same) snprintf(p->dual_image, sizeof(p->dual_image), "%s", p->tip_image);
                     else {
                         u8 *dcopy = malloc((size_t)len);
-                        memcpy(dcopy, dpat, (size_t)len);
-                        if (!tip_image(db, dcopy, len, dbase, p->dual_image, sizeof(p->dual_image))) p->dual_image[0] = 0;
+                        if (dcopy) memcpy(dcopy, dpat, (size_t)len);
+                        if (!dcopy || !tip_image(db, dcopy, len, dbase, p->dual_image, sizeof(p->dual_image))) p->dual_image[0] = 0;
                         free(dcopy);
                     }
                     if (p->dual_image[0]) {
@@ -288,16 +296,16 @@ static bool read_variant(sqlite3 *db, long long id, BrushPreset *p, u32 *approx)
                         p->dual_angle = roundf(fmodf(fmodf(drot, 360) + 360, 360));
                         p->dual_scale = num(&r, "SyncDualBrushSize", 0) != 0 ? 100 : clampf(num(&r, "DualSize", bs) / bs * 100, 5, 400);
                         p->dual_flags = ((int)num(&r, "DualRotationEffector", 0) & 0x40) ? 0 : IMGF_FIXED;
-                        *approx |= 32;
                     }
                 }
-                *approx |= 16;
-            } else *approx |= 1;
+                if (num(&r, "UseDualBrush", 0) != 0) *approx |= PART_DUAL;
+                *approx |= PART_THUMBNAIL;
+            } else *approx |= PART_TIP;
             free(copy);
-        }
-        if (has(&r, "TextureImage") && blob(&r, "TextureImage", &len) && len > 0) *approx |= 2;
-        if (num(&r, "BrushUseSpray", 0) != 0) *approx |= 4;
-        if (num(&r, "BrushUseWaterColor", 0) != 0 || num(&r, "BrushUseWaterEdge", 0) != 0) *approx |= 8;
+        } else if (num(&r, "BrushUsePatternImage", 0) != 0) *approx |= PART_TIP;
+        if (has(&r, "TextureImage") && blob(&r, "TextureImage", &len) && len > 0) *approx |= PART_TEXTURE;
+        if (num(&r, "BrushUseSpray", 0) != 0) *approx |= PART_SPRAY;
+        if (num(&r, "BrushUseWaterColor", 0) != 0 || num(&r, "BrushUseWaterEdge", 0) != 0) *approx |= PART_MIX;
     }
     SQ.finalize(r.st);
     return ok;
@@ -340,8 +348,10 @@ bool import_sut(const char *path, char *msg, int cap) {
         char shown[64];
         shown_name(nodes[i].name, shown, sizeof(shown));
         const char *name = shown[0] ? shown : fallback;
-        if (arrlen(nodes) > 1 && name == fallback) snprintf(p.name, sizeof(p.name), "%s %d", fallback, (int)i + 1);
-        else snprintf(p.name, sizeof(p.name), "%s", name);
+        char candidate[48];
+        if (arrlen(nodes) > 1 && name == fallback) snprintf(candidate, sizeof(candidate), "%.42s %d", fallback, (int)i + 1);
+        else snprintf(candidate, sizeof(candidate), "%s", name);
+        app_brush_name(p.name, sizeof(p.name), candidate);
         if (!read_variant(db, nodes[i].variant, &p, &approx)) continue;
         app_add_preset(&p);
         last = p;
@@ -353,8 +363,18 @@ bool import_sut(const char *path, char *msg, int cap) {
     app_apply_preset(first);
     app.right_tab = 0;
     if (!app_tool_paints(app.tool) || app.tool == 'E') app.tool = 'B';
-    (void)approx;
     if (added == 1) snprintf(msg, (size_t)cap, "Imported \"%s\"", last.name);
     else snprintf(msg, (size_t)cap, "Imported %d brushes", added);
+    if (approx) {
+        // Report the approximation that matters most; documentation lists all conversion limits.
+        const char *why = (approx & PART_TIP) ? "some tip images weren't available" :
+            (approx & PART_TEXTURE) ? "CSP texture not imported" :
+            (approx & PART_MIX) ? "paint mixing not imported" :
+            (approx & PART_SPRAY) ? "spray not imported" :
+            (approx & PART_DYNAMICS) ? "some dynamics not imported" :
+            (approx & PART_DUAL) ? "dual tip approximated" : "tip from preview image";
+        size_t used = strlen(msg);
+        if (used < (size_t)cap) snprintf(msg + used, (size_t)cap - used, " (%s)", why);
+    }
     return true;
 }

@@ -1679,7 +1679,7 @@ void right_panel(Rect r) {
     if (app.right_tab == 0 && !brush_editing()) {   // new brush, import
         static const struct { const char *id, *tip; IconId ic; } B[] = {
             {"brush-new", "New brush from the current settings", IC_PLUS},
-            {"import-sut", "Import brushes (.vxbrush, Clip Studio .sut)", IC_IMPORT},
+            {"import-sut", "Import brushes (.vxbrush, .sut, .sutg)", IC_IMPORT},
         };
         for (int i = 0; i < 2; i++) {
             Rect b = {tb.x + tb.w - 38 - (1 - i) * 30, tb.y + 6, 28, 28};

@@ -118,6 +118,13 @@ if(VX_INPUT_TESTS)
     target_link_libraries(cutter_test PRIVATE m)
     add_test(NAME cutter COMMAND cutter_test)
 
+    add_executable(sut_import_test tests/sut_import.c)
+    target_include_directories(sut_import_test PRIVATE src third_party)
+    target_compile_definitions(sut_import_test PRIVATE _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_options(sut_import_test PRIVATE -static)
+    target_link_libraries(sut_import_test PRIVATE m)
+    add_test(NAME sut_import COMMAND sut_import_test)
+
     add_executable(rig_test tests/rig.c src/doc/doc.c src/doc/io.c src/doc/rig_demo.c src/doc/bitmap.c)
     target_include_directories(rig_test PRIVATE src third_party)
     target_compile_definitions(rig_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
