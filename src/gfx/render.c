@@ -297,6 +297,13 @@ PipeSet gfx_make_pipes(int sample_count, sg_pixel_format color, sg_pixel_format 
         eo.stencil.write_mask = 0x01;
         eo.label = "vx-stencil-eo";
         ps.p[PIPE_STENCIL_EO] = sg_make_pipeline(&eo);
+        // TrueType glyph contours use non-zero winding: overlapping outlines
+        // stay painted, while oppositely wound counters (e.g. O) stay clear.
+        sg_pipeline_desc winding = s;
+        winding.stencil.front.pass_op = SG_STENCILOP_INCR_WRAP;
+        winding.stencil.back.pass_op = SG_STENCILOP_DECR_WRAP;
+        winding.label = "vx-stencil-winding";
+        ps.p[PIPE_STENCIL_WINDING] = sg_make_pipeline(&winding);
         // cover pass: paint where the stencil is set and clear it on the way
         sg_pipeline_desc c = d;
         c.stencil = (sg_stencil_state){

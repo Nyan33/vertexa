@@ -992,7 +992,7 @@ static void autosave_tick(void) {
 
 /* ── frame ── */
 
-bool app_modal(void) { return app.settings || exporter_is_open() || ASK.open; }
+bool app_modal(void) { return app.settings || exporter_is_open() || ASK.open || text_window_open(); }
 
 void app_frame(void) {
     ui.modal = app_modal();   // the base layer gets no mouse while these are open
@@ -1051,6 +1051,7 @@ void app_frame(void) {
 
     title_bar(title);
     exporter_window();
+    text_window();
     toast_overlay(stage);
     settings_window();
     save_prompt();

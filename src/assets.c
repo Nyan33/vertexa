@@ -1,8 +1,14 @@
 // Fonts, icons and the logo are embedded into the executable with .incbin, so Vertexa ships as a single .exe.
 #include "assets.h"
 
+#ifdef _WIN32
+#define VX_RODATA ".rdata"
+#else
+#define VX_RODATA ".rodata"
+#endif
+
 #define VX_INCBIN(name, file)                                   \
-    __asm__(".section .rdata\n"                                 \
+    __asm__(".section " VX_RODATA "\n"                                 \
             ".global " #name "\n"                               \
             ".balign 16\n" #name ":\n"                          \
             ".incbin \"" VX_ASSETS_DIR "/" file "\"\n"          \

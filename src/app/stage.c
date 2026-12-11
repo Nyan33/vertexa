@@ -469,6 +469,7 @@ void stage_ui(Rect r) {
         case 'C': if (!app_modal()) trim_tool(&re); break;
         case 'M': if (!app_modal()) rig_tool(&re); break;
         case 'V': case 'A': case 'Q': case 'L': select_tool(&re, t); break;
+        case 'T': if (!app_modal()) text_tool(&re); break;
         case 'N': case 'R': case 'O': shape_tool(&re, t); break;
         case 'K':
             if (re.pressed) { const char *why = st_cannot_edit(); if (why) app_toast("%s", why); else bucket_click(st_local(ui.in.mouse)); }
@@ -513,6 +514,7 @@ void stage_ui(Rect r) {
     if (re.hover || S.drawing) {
         if (pan_mode || S.panning) ui_cursor(S.panning ? CUR_GRAB : CUR_HAND);
         else if (t == 'Z') ui_cursor(ui.in.mods & MOD_ALT ? CUR_ZOOM_OUT : CUR_ZOOM_IN);
+        else if (t == 'T') ui_cursor(SAPP_MOUSECURSOR_IBEAM);
         else if (t == 'I') ui_cursor(CUR_EYEDROPPER);
         else if (t == 'K') ui_cursor(CUR_BUCKET);
         else if (t == 'N' || t == 'R' || t == 'O') ui_cursor(SAPP_MOUSECURSOR_CROSSHAIR);

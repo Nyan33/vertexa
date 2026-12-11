@@ -208,6 +208,10 @@ void frame_picker_begin(void);
 int frame_picker_lists(DrawList **out, int cap);
 void frame_picker_render(void);
 void stage_ui(Rect r);
+bool text_window_open(void);
+void text_window(void);
+void text_tool(UiResp *re);
+void text_open(int index, V2 at);
 int stage_lists(DrawList **out, int cap);   // draw lists to upload this frame
 void stage_render(void);                    // offscreen passes (after upload)
 void stage_fit(void);

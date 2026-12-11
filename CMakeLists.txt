@@ -22,6 +22,7 @@ set(VX_SOURCES
     src/gfx/logo.c
     src/gfx/cursors.c
     src/ui/ui.c
+    src/doc/text.c
     src/doc/doc.c
     src/doc/rig_demo.c
     src/doc/io.c
@@ -32,6 +33,7 @@ set(VX_SOURCES
     src/brush/brush.c
     src/app/app.c
     src/app/stage.c
+    src/app/text.c
     src/app/timeline.c
     src/app/panels.c
     src/app/trim.c
@@ -131,4 +133,13 @@ if(VX_INPUT_TESTS)
     target_link_options(rig_editor_test PRIVATE -flto -static)
     target_link_libraries(rig_editor_test PRIVATE m)
     add_test(NAME rig_editor COMMAND rig_editor_test)
+
+    add_executable(text_test tests/text.c src/app/text.c src/doc/text.c src/doc/doc.c
+        src/doc/io.c src/doc/bitmap.c src/assets.c)
+    target_include_directories(text_test PRIVATE src third_party)
+    target_compile_definitions(text_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
+        VX_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
+    target_link_options(text_test PRIVATE -static)
+    target_link_libraries(text_test PRIVATE m)
+    add_test(NAME editable_text COMMAND text_test)
 endif()

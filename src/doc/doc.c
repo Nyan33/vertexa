@@ -68,7 +68,7 @@ bool gradient_move_stop(Item *it, int index, float pos) {
     return true;
 }
 
-void item_free(Item *it) { arrfree(it->pts); arrfree(it->poly); arrfree(it->starts); arrfree(it->filters); arrfree(it->stops); }
+void item_free(Item *it) { arrfree(it->pts); arrfree(it->poly); arrfree(it->starts); arrfree(it->filters); arrfree(it->stops); free(it->text); it->text = NULL; }
 
 const char *FILTER_NAMES[FX_COUNT] = {"Blur", "Glow", "Drop Shadow", "Adjust Color"};
 
@@ -164,6 +164,8 @@ Item item_copy(const Item *it) {
     o.filters = NULL; o.stops = NULL;
     if (arrlen(it->filters)) memcpy(arraddnptr(o.filters, arrlen(it->filters)), it->filters, sizeof(Filter) * arrlen(it->filters));
     if (arrlen(it->stops)) memcpy(arraddnptr(o.stops, arrlen(it->stops)), it->stops, sizeof(GStop) * arrlen(it->stops));
+    o.text = NULL;
+    if (it->text) { size_t n = strlen(it->text) + 1; o.text = malloc(n); memcpy(o.text, it->text, n); }
     return o;
 }
 
@@ -176,7 +178,7 @@ void item_bounds(Item *it) {
             it->bx0 = MIN(it->bx0, p.x - p.r * k); it->by0 = MIN(it->by0, p.y - p.r * k);
             it->bx1 = MAX(it->bx1, p.x + p.r * k); it->by1 = MAX(it->by1, p.y + p.r * k);
         }
-    } else if (it->kind == IT_FILL) {
+    } else if (it->kind == IT_FILL || it->kind == IT_TEXT) {
         for (ptrdiff_t i = 0; i < arrlen(it->poly); i++) {
             V2 p = it->poly[i];
             it->bx0 = MIN(it->bx0, p.x); it->by0 = MIN(it->by0, p.y);

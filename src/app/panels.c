@@ -99,6 +99,7 @@ void context_bar(Rect r) {
         c_slider("Size", &app.pencil_size, 1, 20, "%d");
         break;
     }
+    case 'T': c_hint("Click to place text, or click existing text on this layer to edit."); break;
     case 'E': c_slider("Size", &app.eraser_size, 2, 200, "%d"); break;
     case 'C': {
         static const char *modes[] = {"Trim multiple", "Trim first", "Delete whole strokes"};
@@ -1515,6 +1516,15 @@ static void props_tab(Rect r) {
     dl_push_clip(ui.dl, view);
     float y = r.y + 16 - scroll, fx = r.x + 16 + 92, fw = r.w - 32 - 92;
     Item *it = select_count() == 1 ? select_first() : NULL;
+    if (it && it->kind == IT_TEXT) {
+        section(&y, r, "Text");
+        char size[32];
+        snprintf(size, sizeof(size), "%.0f px", it->text_size);
+        font_draw_in(ui.dl, F_UI, rect(r.x + 16, y, 65, 30), ALIGN_LEFT, size, C_TX);
+        if (ui_text_button(ui_id("props-edit-text"), rect(r.x + 90, y, r.w - 106, 30), "Edit Text", false))
+            text_open(select_item_index(), v2(0, 0));
+        y += 40;
+    }
     if (it && it->kind == IT_FILL && !it->erase && !it->sym) gradient_props(&y, r, it);
     if (it && it->kind == IT_BITMAP && bitmap_get(it->sym)) {
         Bitmap *bm = bitmap_get(it->sym);

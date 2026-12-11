@@ -638,6 +638,10 @@ static bool shape_tween(Frame *F, Doc *d, Drawing *a, Drawing *b, float t, Mat m
         Drawing *dr = side ? b : a;
         for (ptrdiff_t i = 0; i < arrlen(dr->items); i++) {
             const Item *it = &dr->items[i];
+            if (it->kind == IT_TEXT) {
+                fill_draw(dl, it, m, item_color(it->color, alpha * (side ? t : 1 - t), tint), false);
+                continue;
+            }
             if (!item_placed(it)) continue;
             Item tmp = *it;
             tmp.alpha = it->alpha * (side ? t : 1 - t);
@@ -717,6 +721,8 @@ void render_items(Frame *F, Doc *d, Drawing *dr, int off, Mat m, float alpha, Co
             if (it->erase && tint) continue;
             if (((it->img_mode && it->img) || it->dual_img) && !it->erase) render_stroke(F, it, m, item_color(it->color, alpha, tint));
             else brush_draw(dl, it, m, it->erase ? 0xffffffffu : item_color(it->color, alpha, tint), it->erase);
+        } else if (it->kind == IT_TEXT) {
+            fill_draw(dl, it, m, item_color(it->color, alpha, tint), false);
         } else if (it->kind == IT_FILL) {
             if (it->erase && tint) continue;
             draw_fill(dl, it, m, alpha, tint);

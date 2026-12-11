@@ -71,7 +71,7 @@ void select_item_index_set(int i) {
 
 static bool target_ok(const Item *it) {
     if (it->erase) return false;
-    if (item_placed(it)) return true;
+    if (item_placed(it) || it->kind == IT_TEXT) return true;
     if (app.sel_target == SELT_LINES) return it->kind == IT_STROKE;
     if (app.sel_target == SELT_FILLS) return it->kind == IT_FILL;
     return true;
@@ -118,7 +118,7 @@ static int hit_item_at(Drawing *dr, V2 p, int off) {
     for (ptrdiff_t k = arrlen(dr->items) - 1; k >= 0; k--) {
         Item *it = &dr->items[k];
         if (!target_ok(it)) continue;
-        if (item_placed(it)) {
+        if (item_placed(it) || it->kind == IT_TEXT) {
             float b[4];
             if (bounds_at(it, off, b) && p.x >= b[0] - tol && p.y >= b[1] - tol && p.x <= b[2] + tol && p.y <= b[3] + tol) return (int)k;
         } else if (item_hit(it, p, tol)) return (int)k;
@@ -230,7 +230,7 @@ static void transform_item(Item *dst, const Item *src, Mat T) {
     float s = sqrtf(fabsf(mat_det(T)));
     for (ptrdiff_t i = 0; i < arrlen(dst->pts); i++) { V2 q = mat_ap(T, v2(dst->pts[i].x, dst->pts[i].y)); dst->pts[i].x = q.x; dst->pts[i].y = q.y; dst->pts[i].r *= s; }
     for (ptrdiff_t i = 0; i < arrlen(dst->poly); i++) dst->poly[i] = mat_ap(T, dst->poly[i]);
-    if (item_placed(dst) || (dst->kind == IT_FILL && dst->sym) || (dst->kind == IT_STROKE && dst->texture))
+    if (item_placed(dst) || dst->kind == IT_TEXT || (dst->kind == IT_FILL && dst->sym) || (dst->kind == IT_STROKE && dst->texture))
         dst->m = mat_mul(T, dst->m);   // bitmap fills and stroke textures move with their vector
     if (dst->kind == IT_STROKE) { dst->angle += atan2f(T.b, T.a); dst->img_gap *= s; dst->img_r0 *= s; dst->img_r1 *= s;
                                   dst->dual_gap *= s; dst->dual_angle += atan2f(T.b, T.a); }
@@ -808,6 +808,7 @@ void select_tool(UiResp *re, char tool) {
         }
         int k = hit_any_layer(p);
         dr = sel_drawing();
+        if (re->dbl && k >= 0 && dr->items[k].kind == IT_TEXT) { text_open(k, p); SL.mode = M_NONE; return; }
         if (re->dbl && k >= 0 && dr->items[k].kind == IT_INSTANCE) { enter_instance(dr, k); SL.mode = M_NONE; return; }
         if (re->dbl && k < 0 && app.doc->nedit) { doc_exit_symbol(app.doc); select_clear(); SL.mode = M_NONE; return; }
         if (k >= 0) {
@@ -983,10 +984,10 @@ void select_overlay(void) {
     if (dr) {
         // symbol instances are objects: a box shows them (the hatch is for raw vectors)
         float b[4];
-        if (SL.hover >= 0 && SL.hover < arrlen(dr->items) && item_placed(&dr->items[SL.hover]) && !is_sel(SL.hover) && bounds_of(&dr->items[SL.hover], b))
+        if (SL.hover >= 0 && SL.hover < arrlen(dr->items) && (item_placed(&dr->items[SL.hover]) || dr->items[SL.hover].kind == IT_TEXT) && !is_sel(SL.hover) && bounds_of(&dr->items[SL.hover], b))
             box_lines(b, col_a(ac, 0x70), 1);
         for (ptrdiff_t k = 0; k < arrlen(SL.idx); k++)
-            if (item_placed(&dr->items[SL.idx[k]]) && bounds_of(&dr->items[SL.idx[k]], b)) box_lines(b, ac, 1);
+            if ((item_placed(&dr->items[SL.idx[k]]) || dr->items[SL.idx[k]].kind == IT_TEXT) && bounds_of(&dr->items[SL.idx[k]], b)) box_lines(b, ac, 1);
     }
     if (dr && app.tool == 'Q' && select_count()) {
         float b[4];
@@ -1060,8 +1061,8 @@ bool select_recolor(Color c, int target, bool commit) {
         Item *it = &dr->items[SL.idx[k]];
         if (it->erase) continue;
         lines |= it->kind == IT_STROKE;
-        fills |= it->kind == IT_FILL;
-        flat_fills |= it->kind == IT_FILL && !it->grad;
+        fills |= it->kind == IT_FILL || it->kind == IT_TEXT;
+        flat_fills |= (it->kind == IT_FILL && !it->grad) || it->kind == IT_TEXT;
     }
     bool to_lines = lines && (!fills || target == 1), to_fills = flat_fills && (!lines || target == 0);
     if (!to_lines && !to_fills) return false;
@@ -1072,7 +1073,7 @@ bool select_recolor(Color c, int target, bool commit) {
         Item *it = &dr->items[SL.idx[k]];
         if (it->erase) continue;
         if (it->kind == IT_STROKE && to_lines) it->color = c;
-        if (it->kind == IT_FILL && to_fills && !it->grad) { it->color = c; it->grad = 0; it->sym = 0; arrfree(it->stops); }
+        if (((it->kind == IT_FILL && !it->grad) || it->kind == IT_TEXT) && to_fills) { it->color = c; it->grad = 0; it->sym = 0; arrfree(it->stops); }
     }
     doc_touch(app.doc);
     return true;

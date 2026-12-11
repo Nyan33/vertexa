@@ -5,7 +5,7 @@
 #include <windows.h>
 
 #define VXA_MAGIC 0x32415856u   // "VXA2"
-#define VXA_VERSION 9u   // 9: live IK target tracks and bone-driven Warp; 8: Warp; 7: rig.
+#define VXA_VERSION 10u  // 10: editable text; 9: live IK and corrective Warp; 8: Warp; 7: rig.
 #define VXA_WITHOUT_RIG 6u
 
 typedef struct { u8 *p; size_t n; } Buf;
@@ -53,11 +53,14 @@ static void put_rig(Buf *b, const Doc *d) {
 
 bool doc_save(Doc *d, const char *path) {
     Buf b = {0};
-    bool advanced = false;
+    bool has_text = false;
+    for (ptrdiff_t i = 0; i < arrlen(d->drawings); i++)
+        for (ptrdiff_t k = 0; k < arrlen(d->drawings[i].items); k++) has_text |= d->drawings[i].items[k].kind == IT_TEXT;
+    bool advanced = has_text;
     for (int i = 0; i < arrlen(d->bones); i++) if (arrlen(d->bones[i].targets)) advanced = true;
     for (int i = 0; i < arrlen(d->warps); i++) if (d->warps[i].corrective.driver) advanced = true;
     put32(&b, VXA_MAGIC);
-    put32(&b, advanced ? VXA_VERSION : arrlen(d->warps) ? 8u : arrlen(d->bones) ? 7u : VXA_WITHOUT_RIG);
+    put32(&b, has_text ? VXA_VERSION : advanced ? 9u : arrlen(d->warps) ? 8u : arrlen(d->bones) ? 7u : VXA_WITHOUT_RIG);
     putstr(&b, d->name, 64);
     put32(&b, (u32)d->w); put32(&b, (u32)d->h); put32(&b, (u32)d->fps);
     put32(&b, d->loop_on); put32(&b, (u32)d->loop_a); put32(&b, (u32)d->loop_b);
@@ -104,6 +107,12 @@ bool doc_save(Doc *d, const char *path) {
             put(&b, dl, 4);
             u8 im[4] = {it->img_mode, it->img_flags, 0, 0};
             put(&b, im, 4);
+            if (it->kind == IT_TEXT) {
+                size_t len = it->text ? strlen(it->text) : 0;
+                put32(&b, (u32)len);
+                if (len) put(&b, it->text, len);
+                putf(&b, it->text_size); put32(&b, it->text_font);
+            }
         }
     }
     // the sounds audio layers use, embedded as their original files (WAV / MP3 / OGG)
@@ -156,7 +165,7 @@ bool doc_save(Doc *d, const char *path) {
     put32(&b, (u32)arrlen(d->bitmaps));
     for (ptrdiff_t i = 0; i < arrlen(d->bitmaps); i++) put32(&b, (u32)d->bitmaps[i]);
     put32(&b, d->bg);   // 5
-    if (arrlen(d->bones) || arrlen(d->warps)) put_rig(&b, d);
+    if (has_text || arrlen(d->bones) || arrlen(d->warps)) put_rig(&b, d);
     if (advanced || arrlen(d->warps)) {
         put32(&b, (u32)arrlen(d->warps));
         for (int i = 0; i < arrlen(d->warps); i++) {
@@ -320,7 +329,7 @@ Doc *doc_load(const char *path, char *err, int errcap) {
             u8 hdr[8]; get(&r, hdr, 8);
             it.kind = hdr[0]; it.erase = hdr[1]; it.tip = hdr[2]; it.texture = hdr[3]; it.flags = hdr[4]; it.loop = hdr[5];
             it.blend = file_ver >= 4 && hdr[6] < BLEND_COUNT ? hdr[6] : BLEND_NORMAL;
-            if (it.kind > IT_BITMAP) it.kind = IT_FILL;
+            if (it.kind > (file_ver >= 10 ? IT_TEXT : IT_BITMAP)) it.kind = IT_FILL;
             it.color = get32(&r); it.angle = getf(&r); it.aspect = getf(&r);
             u32 np = getcount(&r, sizeof(SPt)); if (np) get(&r, arraddnptr(it.pts, np), sizeof(SPt) * np);
             u32 nq = getcount(&r, sizeof(V2)); if (nq) get(&r, arraddnptr(it.poly, nq), sizeof(V2) * nq);
@@ -353,6 +362,27 @@ Doc *doc_load(const char *path, char *err, int errcap) {
                 u8 im[4]; get(&r, im, 4);
                 it.img_mode = im[0] <= IMG_ALONG ? im[0] : IMG_NONE; it.img_flags = im[1];
                 if (!it.img_mode) it.img = 0;
+            }
+            if (it.kind == IT_TEXT) {
+                u32 len = getcount(&r, 1);
+                if (len >= TEXT_CAP) r.bad = true;
+                if (len && !r.bad) {
+                    it.text = calloc(len + 1, 1);
+                    get(&r, it.text, len);
+                    if (memchr(it.text, 0, len)) r.bad = true;
+                }
+                it.text_size = getf(&r);
+                u32 font = get32(&r);
+                it.text_font = (u8)font;
+                if (!it.text || !(it.text_size >= 2 && it.text_size <= 1024) || font >= TEXT_FONT_COUNT) r.bad = true;
+                if (!nq || !nst || it.starts[0] != 0) r.bad = true;
+                if (!isfinite(it.m.a) || !isfinite(it.m.b) || !isfinite(it.m.c) || !isfinite(it.m.d) ||
+                    !isfinite(it.m.tx) || !isfinite(it.m.ty)) r.bad = true;
+                for (u32 j = 0; j < nst && !r.bad; j++) {
+                    int end = j + 1 < nst ? it.starts[j + 1] : (int)nq;
+                    if (it.starts[j] < 0 || end > (int)nq || end < it.starts[j] || end - it.starts[j] < 3) r.bad = true;
+                }
+                for (u32 j = 0; j < nq && !r.bad; j++) if (!isfinite(it.poly[j].x) || !isfinite(it.poly[j].y)) r.bad = true;
             }
             item_bounds(&it);
             arrput(dr.items, it);

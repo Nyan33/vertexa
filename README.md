@@ -70,6 +70,19 @@ layers. Locked layers can still stop a cut. A click alone never cuts the artwork
 Start with **Help > Character Rig Demo**. Use **Bone (M)** to build a hierarchy, bind layers and
 animate poses. See the [Character Rig guide](docs/character-rig.md) for workflow, limitations and the file-format note.
 
+## Text (T)
+
+Set a **Fill** color, then press **T** and click a vector layer on the Stage to place text.
+Use **Enter** for a new line and **Ctrl+Enter** or **Apply** to commit. Double-click with
+Selection, or use **Properties > Edit Text**, to revise it. **Q** transforms the object.
+Use a new keyframe for a text change that shouldn't affect the rest of the exposure.
+
+Text stays editable and renders as vector outlines in the Stage and exports. The three
+bundled faces cover Cyrillic and Latin; there is no system-font selection, rich text,
+or complex-script shaping yet. This is point text (up to 511 UTF-8 bytes), not a
+wrapping text box. A project containing text uses .vxa format 10; older builds can't
+open that copy. Saving a text-free project retains its previous format.
+
 ## Architecture
 
 ```

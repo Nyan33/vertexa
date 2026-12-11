@@ -9,7 +9,9 @@ enum { TIP_ROUND, TIP_OVAL, TIP_SQUARE };
 enum { BLEND_NORMAL, BLEND_LAYER, BLEND_DARKEN, BLEND_MULTIPLY, BLEND_LIGHTEN, BLEND_SCREEN, BLEND_OVERLAY, BLEND_HARDLIGHT,
        BLEND_ADD, BLEND_SUBTRACT, BLEND_DIFFERENCE, BLEND_INVERT, BLEND_ALPHA, BLEND_ERASE, BLEND_COUNT };
 extern const char *BLEND_NAMES[BLEND_COUNT];
-enum { IT_STROKE, IT_FILL, IT_INSTANCE, IT_BITMAP };
+enum { IT_STROKE, IT_FILL, IT_INSTANCE, IT_BITMAP, IT_TEXT };
+enum { TEXT_INTER, TEXT_INTER_SEMIBOLD, TEXT_MONO, TEXT_FONT_COUNT };
+#define TEXT_CAP 512 /* UTF-8 bytes, including NUL */
 enum { ITF_LINEAR = 1, ITF_CLOSED = 2 };          // stroke flags: straight segments (shapes), closed outline
 enum { SYM_GRAPHIC, SYM_MOVIECLIP };
 enum { LOOP_LOOP, LOOP_ONCE, LOOP_SINGLE };
@@ -69,6 +71,9 @@ typedef struct {
     int dual_img;            // a second image whose stamps mask the stroke (Clip Studio's dual brush), 0: none
     float dual_gap, dual_angle, dual_scale;   // its spacing (drawing units), angle (radians), size against the stroke's
     u8 dual_flags;           // IMGF_*
+    char *text;             // editable UTF-8 for IT_TEXT; generated vector contours live in poly/starts
+    float text_size;
+    u8 text_font;
     float bx0, by0, bx1, by1;   // bounds in drawing space (strokes and fills)
 } Item;
 

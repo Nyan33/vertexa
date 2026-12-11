@@ -528,7 +528,7 @@ void brush_draw(DrawList *dl, const Stroke *st, Mat m, Color color, bool erase) 
 static void fill_stencil(DrawList *dl, const Item *it, Mat m) {
     int n = (int)arrlen(it->poly);
     Em e = {dl, m};
-    dl_set_pipe(dl, PIPE_STENCIL_EO);
+    dl_set_pipe(dl, it->kind == IT_TEXT ? PIPE_STENCIL_WINDING : PIPE_STENCIL_EO);
     int nc = (int)arrlen(it->starts);
     for (int c = 0; c < nc; c++) {
         int a = it->starts[c], b = c + 1 < nc ? it->starts[c + 1] : n;
