@@ -289,11 +289,13 @@ bool ui_color_wheel(UiId id, V2 c, float ro, float ri, float *h, float *s, float
     UiResp rre = sre.hover ? (UiResp){0} : ui_interact(id + 2, rect(c.x - ro, c.y - ro, 2 * ro, 2 * ro));
     if (sre.pressed) { grab_id = id; grab = 2; }
     if (rre.pressed) { float dd = hypotf(ui.in.mouse.x - c.x, ui.in.mouse.y - c.y); grab_id = id; grab = dd >= ri - 6 && dd <= ro + 4 ? 1 : 0; }
-    if (sre.held && grab_id == id && grab == 2) {
+    // A quick touch DOWN and UP can both arrive between rendered frames.
+    // Still use that position even though the pointer is no longer down.
+    if ((sre.held || sre.pressed) && grab_id == id && grab == 2) {
         *s = clampf((ui.in.mouse.x - sv.x) / sv.w, 0, 1); *v = clampf(1 - (ui.in.mouse.y - sv.y) / sv.h, 0, 1);
         changed = true;
     }
-    if (rre.held && grab_id == id && grab == 1) {
+    if ((rre.held || rre.pressed) && grab_id == id && grab == 1) {
         float a = atan2f(ui.in.mouse.y - c.y, ui.in.mouse.x - c.x) / (2 * VX_PI);
         *h = a < 0 ? a + 1 : a;
         changed = true;

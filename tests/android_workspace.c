@@ -118,6 +118,13 @@ static void tap(float x, float y) {
     tick(); // layout after a navigation or save/close
 }
 
+static void tap_between_frames(float x, float y) {
+    ui.in.prev = ui.in.mouse; ui.in.mouse = v2(x, y); ui.in.mouse_inside = true;
+    ui.in.down[0] = false;
+    ui.in.pressed[0] = ui.in.released[0] = true;
+    tick();
+}
+
 // Inspect the dark half of the two-tone cursor that was really submitted
 // to the overlay's draw list. A selection/swatches use different colors.
 static float contact_ring_radius(void) {
@@ -262,7 +269,7 @@ static void exercise_custom_theme(void) {
     tap(220,24); tap(250,82); assert(app.settings);  // editor gear > Theme
     tap(81,244);  // New theme, an independent copy of the active preset
     tap(110,92);  // Accent
-    tap(209,154); tap(160,154);
+    tap_between_frames(209,154); tap_between_frames(160,154);
     assert(C_AC == previous && app.fill == art);  // draft stays separate from the UI and brush
     tap(250,244); tap(250,244);  // Done > Save
     Color saved = C_AC;
