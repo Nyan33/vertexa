@@ -10,6 +10,9 @@
 App app;
 Ui ui;
 static int commits;
+static u64 fake_clock;
+uint64_t stm_now(void) { return fake_clock; }
+double stm_ms(uint64_t ticks) { return (double)ticks; }
 static PenHandler handler;
 void plat_pen_handler(PenHandler fn) { handler = fn; }
 bool plat_pen_logging(void) { return false; }
@@ -30,9 +33,31 @@ static void reset(char tool) {
     app.fill = app.stroke = 0xff000000; app.alpha = app.brush_opacity = 100;
     app.curve = (Curve){2, {0, 1}, {0, 1}}; app.brush_pressure = true;
     S.r = rect(10, 20, 500, 400); S.z = 2; S.ox = 30; S.oy = 40;
-    plat_pen_handler(pen_input); commits = 0;
+    plat_pen_handler(pen_input); commits = 0;fake_clock=0;
 }
 static int items(void) { Drawing *dr = st_drawing(false); return dr ? (int)arrlen(dr->items) : 0; }
+static void smart_pen(bool enabled,bool wait,PenPhase end) {
+    reset('B');app.smart_shape=enabled;
+    PenSample p={.x=120,.y=160,.pressure=.12f};
+    assert(handler(PEN_DOWN,&p));
+    for(int j=1;j<=16;j++) {
+        fake_clock=j*10;
+        p.x=120+5*j;p.y=160+.81f*sinf(j*.41f);p.pressure=.12f+.054f*j;
+        assert(handler(PEN_MOVE,&p));
+    }
+    fake_clock+=wait?SMART_HOLD_MS+1:SMART_HOLD_MS-1;
+    stroke_hold(); // same tick as stage_lists, without a new pen packet
+    assert(!!S.smart.fit.kind==(enabled&&wait) && items()==0 && commits==0);
+    if(enabled&&wait) {
+        Stroke live,snap;bb_live(&S.b,&live);assert(smart_stroke(&S.smart,&live,&snap));
+        assert(arrlast(snap.pts).r>3*snap.pts[0].r);arrfree(snap.pts);
+    }
+    assert(handler(end,NULL) && items()==1 && commits==1);
+    Item *it=&st_drawing(false)->items[0];
+    assert(!!(it->flags&ITF_LINEAR)==(enabled&&wait&&end==PEN_UP));
+    assert(!handler(PEN_UP,NULL)&&items()==1&&commits==1);
+}
+
 int main(void) {
     PenSample p = {.x = 120, .y = 160, .pressure = 0.5f, .tilt = 30};
     reset('B');
@@ -82,6 +107,11 @@ int main(void) {
     assert(arrlen(S.b.pts) == 1 && fabsf(S.b.pts[0].r - 5) < 0.01f);
     finish_stroke(); assert(items() == 1);
     puts("PASS: independent real-mouse feed retains full pressure");
+    smart_pen(false,true,PEN_UP);
+    smart_pen(true,false,PEN_UP);
+    smart_pen(true,true,PEN_UP);
+    smart_pen(true,true,PEN_CANCEL);
+    puts("PASS: actual native pen stage Smart Shape preview, pressure, opt-out, short hold and single commit");
     doc_free(app.doc);
     return 0;
 }

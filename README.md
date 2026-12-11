@@ -169,3 +169,13 @@ Vertexa is free software under the [GNU General Public License v3.0](LICENSE).
 sokol (zlib), stb (MIT / public domain), Inter and JetBrains Mono (OFL), Phosphor Icons (MIT).
 The hand cursors are drawn from the Android Open Source Project's vector pointer icons (Apache License 2.0,
 `assets/cursors/LICENSE-Apache-2.0.txt`).
+
+
+### Smart Shape
+
+`Settings → General → Smart Shape` is off by default. Draw a line, oval/circle,
+triangle or four-sided outline with Brush or Pencil, then pause without lifting.
+A confidently recognized shape snaps in the preview. Lift to commit one ordinary
+vector stroke (one Undo); resume moving before lifting to go back to freehand.
+Open arcs, ambiguous marks, the eraser and strokes without a pause are left alone.
+This setting does not add a separate shape editor.

@@ -44,6 +44,9 @@ static LRESULT test_call(WNDPROC orig, HWND h, UINT m, WPARAM w, LPARAM l) { for
 
 App app;
 Ui ui;
+// These tests feed raw Win32 pointer messages, not render-time elapsed time.
+uint64_t stm_now(void) { return 0; }
+double stm_ms(uint64_t ticks) { return (double)ticks; }
 static int commits;
 bool app_modal(void) { return ui.modal || app.settings; }
 void app_commit(void) { commits++; }
